@@ -1,0 +1,35 @@
+{
+  "name": "@ichi-h/pi-auto-router",
+  "version": "0.1.0",
+  "description": "A JSON-configured virtual model router for Pi",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "index.ts",
+    "README.ja.md",
+    "README.zh-CN.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}
