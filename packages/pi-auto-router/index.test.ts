@@ -15,6 +15,8 @@ import type {
   ModelRouteRequest,
   RegisteredCommand,
   SessionManager,
+  SessionShutdownEvent,
+  SessionStartEvent,
 } from '@earendil-works/pi-coding-agent';
 import register from './index.ts';
 
@@ -71,6 +73,12 @@ function setup({
   let definition: Virtual | undefined;
   const model = { provider: 'router', id: 'auto', api: 'pi-virtual' };
   let command: RegisteredCommand['handler'] | undefined;
+  let start:
+    | ((event: SessionStartEvent, ctx: ExtensionContext) => void)
+    | undefined;
+  let shutdown:
+    | ((event: SessionShutdownEvent, ctx: ExtensionContext) => void)
+    | undefined;
   const notify = mock((_message: string, _type: string) => {});
   const setStatus = mock((_key: string, _text: string | undefined) => {});
   const calls: ({ context: ClassifierContext } & ClassifierOptions)[] = [];
@@ -92,7 +100,16 @@ function setup({
   };
   const pi = {
     getSettings: () => ({ autoRouter: config }),
-    on: () => {},
+    on: (
+      ...args:
+        | ['session_start', NonNullable<typeof start>]
+        | ['session_shutdown', NonNullable<typeof shutdown>]
+    ) => {
+      if (args[0] === 'session_start') start = args[1];
+      if (args[0] === 'session_shutdown') shutdown = args[1];
+    },
+    getThinkingLevel: () => 'medium',
+    registerEntryRenderer: () => {},
     registerCommand: (
       name: string,
       options: Pick<RegisteredCommand, 'handler'>,
@@ -105,6 +122,7 @@ function setup({
   };
   const ctx = {
     hasUI,
+    mode: 'rpc',
     ui: { notify, setStatus },
     model,
     isIdle: () => true,
@@ -144,16 +162,29 @@ function setup({
     },
   };
   register(pi as unknown as ExtensionAPI);
-  if (!definition || !command) throw new Error('extension not registered');
+  if (!definition || !command || !start || !shutdown)
+    throw new Error('extension not registered');
   const toggle = command;
+  const startSession = start;
+  const shutDownSession = shutdown;
   const { route } = definition;
   return {
     calls,
     lookups,
     notify,
     setStatus,
+    start: (reason: SessionStartEvent['reason'] = 'startup') =>
+      startSession(
+        { type: 'session_start', reason },
+        ctx as unknown as ExtensionContext,
+      ),
     toggle: (args = '') =>
       toggle(args, ctx as unknown as ExtensionCommandContext),
+    stopForReload: () =>
+      shutDownSession(
+        { type: 'session_shutdown', reason: 'reload' },
+        ctx as unknown as ExtensionContext,
+      ),
     session,
     find: (target: { provider: string; model: string }) =>
       find(target.provider, target.model) as ModelRouteRequest['model'],
@@ -249,19 +280,24 @@ test('only asks about effort with one model and merges custom criteria per level
   expect((await route()).thinkingLevel).toBe('medium');
   expect(calls).toHaveLength(0);
   await toggle('on');
-  expect(setStatus).toHaveBeenLastCalledWith(
-    expect.any(String),
-    'thinking: auto',
-  );
   const result = await route();
   expect(result.model.provider).toBe(sol.provider);
   expect(result.thinkingLevel).toBe('high');
-  expect(setStatus).toHaveBeenLastCalledWith(
-    expect.any(String),
-    'thinking: auto → high',
-  );
-  await toggle();
-  expect(setStatus).toHaveBeenLastCalledWith(expect.any(String), undefined);
+  expect(notify.mock.calls).toEqual([
+    [
+      expect.stringContaining(
+        'thinking-auto is on. Thinking effort will be selected automatically',
+      ),
+      'info',
+    ],
+    [
+      expect.stringContaining(
+        'thinking-auto is off. Thinking effort for this request: high.',
+      ),
+      'info',
+    ],
+  ]);
+  expect(setStatus).not.toHaveBeenCalled();
   expect((await route()).thinkingLevel).toBe('medium');
   expect(calls).toHaveLength(1);
   const questions = calls[0]?.context.questions;
@@ -270,7 +306,98 @@ test('only asks about effort with one model and merges custom criteria per level
     high: 'Inspect deep failures.',
     minimal: 'Very light reasoning: a direct answer or one obvious inference.',
   });
-  expect(notify).not.toHaveBeenCalled();
+  await toggle();
+  expect((await route()).thinkingLevel).toBe('high');
+  expect(calls).toHaveLength(2);
+});
+
+test('arms from settings only on session start and does not rearm after use or reload', async () => {
+  const { route, calls, notify, start, toggle, setStatus } = setup({
+    config: { ...rules, thinkingAuto: true },
+  });
+  start();
+  expect(calls).toHaveLength(0);
+  expect(notify).toHaveBeenCalledWith(
+    expect.stringContaining(
+      'thinking-auto is on (settings.json). Thinking effort will be selected automatically for the next user request.',
+    ),
+    'info',
+  );
+  await route({ reason: 'direct' });
+  expect((await route()).thinkingLevel).toBe('high');
+  expect((await route()).thinkingLevel).toBe('medium');
+  start('reload');
+  expect((await route()).thinkingLevel).toBe('medium');
+  start('new');
+  expect((await route()).thinkingLevel).toBe('high');
+  await toggle('on');
+  expect((await route()).thinkingLevel).toBe('high');
+  expect(
+    calls.filter(({ context }) => context.questions.thinkingEffort),
+  ).toHaveLength(3);
+  expect(setStatus).not.toHaveBeenCalled();
+});
+
+test.each([undefined, false, 'on'])(
+  'starts off with thinkingAuto set to %j',
+  async (thinkingAuto) => {
+    const { route, notify, start } = setup({
+      config: { ...rules, thinkingAuto },
+    });
+    start();
+    expect((await route()).thinkingLevel).toBe('medium');
+    if (thinkingAuto === 'on') {
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(
+        expect.stringContaining('autoRouter.thinkingAuto must be a boolean'),
+        'warning',
+      );
+    } else expect(notify).not.toHaveBeenCalled();
+  },
+);
+
+test('reports disarming for reload only when still armed', async () => {
+  const { route, start, stopForReload, toggle, notify } = setup();
+  await toggle('on');
+  stopForReload();
+  start('reload');
+  expect((await route()).thinkingLevel).toBe('medium');
+  stopForReload();
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify).toHaveBeenLastCalledWith(
+    '[pi-auto-router] thinking-auto is off after reload.',
+    'info',
+  );
+});
+
+test('notifies only on manual state transitions', async () => {
+  const { route, notify, toggle } = setup();
+  await toggle('off');
+  await toggle('on');
+  await toggle('on');
+  await toggle('off');
+  await toggle('off');
+  expect((await route()).thinkingLevel).toBe('medium');
+  expect(notify.mock.calls).toEqual([
+    [expect.stringContaining('thinking-auto is on.'), 'info'],
+    ['[pi-auto-router] thinking-auto is off.', 'info'],
+  ]);
+});
+
+test('keeps automatic effort armed if its classifier request is cancelled', async () => {
+  const controller = new AbortController();
+  const reason = new Error('User cancelled');
+  const { route, toggle, notify } = setup({
+    respondToClassifier: ({ questions }) => {
+      if (questions.thinkingEffort) controller.abort(reason);
+      return {};
+    },
+  });
+  await toggle('on');
+  await expect(route({ signal: controller.signal })).rejects.toBe(reason);
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect((await route()).thinkingLevel).toBe('high');
+  expect((await route()).thinkingLevel).toBe('medium');
 });
 
 test.each(['model', 'thinkingEffort'] as const)(
@@ -310,7 +437,14 @@ test.each(['model', 'thinkingEffort'] as const)(
       expect(supported).not.toHaveProperty('max');
       expect(supported).not.toHaveProperty('minimal');
     }
-    expect(notify).toHaveBeenCalledTimes(1);
+    expect(
+      notify.mock.calls.filter(([, type]) => type === 'warning'),
+    ).toHaveLength(1);
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.stringContaining('thinking-auto is off.'),
+      'info',
+    );
+    expect((await route()).thinkingLevel).toBe('medium');
   },
 );
 
@@ -424,7 +558,12 @@ test('uses off for non-reasoning models without requesting auto effort', async (
   await toggle('on');
   expect((await route()).thinkingLevel).toBe('off');
   expect(calls).toHaveLength(1);
-  expect(notify).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenLastCalledWith(
+    expect.stringContaining(
+      'thinking-auto is off. Thinking effort for this request: off.',
+    ),
+    'info',
+  );
 });
 
 test.each([

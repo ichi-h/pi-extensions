@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import {
 import {
   createAgentSession,
   DefaultResourceLoader,
+  type ExtensionUIContext,
   ModelRuntime,
   type ProviderConfig,
   SessionManager,
@@ -38,6 +39,7 @@ test.each(['error', 'length'] as const)(
       const initialSettings = {
         compaction: { enabled: true, reserveTokens: 512, keepRecentTokens: 1 },
         autoRouter: {
+          thinkingAuto: true,
           classifier: { provider: 'test-classifier', model: 'classifier' },
           default: {
             provider: 'test-chat',
@@ -200,14 +202,33 @@ test.each(['error', 'length'] as const)(
         sessionManager,
         noTools: 'all',
       });
+      const notify = mock((_message: string, _type: string) => {});
+      const thinkingNotices = () =>
+        sessionManager
+          .buildContextEntries()
+          .flatMap((entry) =>
+            entry.type === 'custom' &&
+            entry.customType === 'pi-auto-router:thinking-auto'
+              ? [entry.data]
+              : [],
+          );
       try {
+        await session.bindExtensions({
+          mode: 'tui',
+          uiContext: { notify } as unknown as ExtensionUIContext,
+        });
+        expect(thinkingNotices()).toEqual([
+          expect.stringContaining(
+            'thinking-auto is on (settings.json). Thinking effort will be selected automatically',
+          ),
+        ]);
         // This SDK registers extension models after choosing the initial model.
         const router = modelRuntime.getModel('router', 'auto');
         if (!router) throw new Error('Virtual model was not registered');
         await session.setModel(router);
         session.setThinkingLevel('low');
-        await session.prompt('/thinking-auto on');
         await session.prompt('First prompt with long context. '.repeat(300));
+        await session.prompt('/thinking-auto on');
         await session.prompt('Second prompt');
         expect(
           sessionManager
@@ -229,12 +250,21 @@ test.each(['error', 'length'] as const)(
         for (const call of summaries)
           expect(call).toEqual(['chat', 'sol', 'medium']);
         expect(trace.at(-1)).toEqual(['chat', 'astra', 'high']);
+        expect(thinkingNotices()).toContain(
+          '[pi-auto-router] thinking-auto is off. Thinking effort for this request: high.',
+        );
+        expect(
+          sessionManager
+            .buildSessionProjection()
+            .messages.some(({ role }) => role === 'custom'),
+        ).toBe(false);
 
-        // Switch to a fixed model without switching off auto effort.
+        // On a fixed model, the queued user turn must not inherit the override.
         const sol = modelRuntime.getModel('test-chat', 'sol');
         if (!sol) throw new Error('Physical model was not registered');
         await session.setModel(sol);
         session.setThinkingLevel('low');
+        await session.prompt('/thinking-auto on');
         trace.length = 0;
         queueFollowUp = () =>
           session.prompt('Queued follow-up', { streamingBehavior: 'followUp' });
@@ -243,11 +273,9 @@ test.each(['error', 'length'] as const)(
         expect(trace).toEqual([
           ['decide', 'first', 'thinkingEffort'],
           ['chat', 'sol', 'medium'],
-          ['decide', 'second', 'thinkingEffort'],
-          ['chat', 'sol', 'high'],
+          ['chat', 'sol', 'low'],
         ]);
         expect(session.thinkingLevel).toBe('low');
-        await session.prompt('/thinking-auto off');
         trace.length = 0;
         await session.prompt('Manual effort prompt');
         expect(trace).toEqual([['chat', 'sol', 'low']]);
@@ -268,21 +296,19 @@ test.each(['error', 'length'] as const)(
             .filter((entry) => entry.type === 'compaction'),
         ).toHaveLength(1);
         await session.setModel(sol);
-        const warn = spyOn(console, 'warn').mockImplementation(() => {});
-        try {
-          await session.prompt('Classifier unavailable');
-          await session.prompt('Automatic effort stays off');
-          expect(trace).toEqual([
-            ['chat', 'sol', 'low'],
-            ['chat', 'sol', 'low'],
-          ]);
-          expect(warn).toHaveBeenCalledTimes(1);
-          expect(warn).toHaveBeenCalledWith(
-            expect.stringContaining('autoRouter.classifier'),
-          );
-        } finally {
-          warn.mockRestore();
-        }
+        notify.mockClear();
+        await session.prompt('Classifier unavailable');
+        await session.prompt('Automatic effort stays off');
+        expect(trace).toEqual([
+          ['chat', 'sol', 'low'],
+          ['chat', 'sol', 'low'],
+        ]);
+        expect(notify.mock.calls).toEqual([
+          [expect.stringContaining('autoRouter.classifier'), 'warning'],
+        ]);
+        expect(thinkingNotices().at(-1)).toBe(
+          '[pi-auto-router] thinking-auto is off.',
+        );
       } finally {
         session.dispose();
         await modelRuntime.settleCredentialWrites();

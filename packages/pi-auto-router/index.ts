@@ -5,11 +5,12 @@ import {
   type ModelThinkingLevel,
   type ModelTypeMap,
 } from '@earendil-works/pi-ai';
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  ModelRoute,
-  ModelRouteRequest,
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  type ModelRoute,
+  type ModelRouteRequest,
+  truncateToVisualLines,
 } from '@earendil-works/pi-coding-agent';
 import { classifyPrompt } from './classifier.ts';
 
@@ -29,9 +30,10 @@ interface RouterRules {
 
 type Classifier = ModelTypeMap['classifier'];
 
-const STATUS_KEY = 'pi-auto-router:thinking';
-
 const PREFIX = '[pi-auto-router]';
+const AUTO_EFFORT_ENTRY = 'pi-auto-router:thinking-auto';
+const AUTO_EFFORT_NOTICE =
+  'Thinking effort will be selected automatically for the next user request.';
 const THINKING_LEVELS = [
   'off',
   'minimal',
@@ -348,21 +350,6 @@ async function decideModel(
   };
 }
 
-function setAutoStatus(ctx: ExtensionContext, detail?: string) {
-  if (ctx.hasUI)
-    ctx.ui.setStatus(
-      STATUS_KEY,
-      detail === undefined ? undefined : `thinking: auto${detail}`,
-    );
-}
-
-function idleAutoDetail(model: ExtensionContext['model']): string {
-  return model?.api === 'pi-virtual' &&
-    (model.provider !== 'router' || model.id !== 'auto')
-    ? ' (unsupported model)'
-    : '';
-}
-
 async function decideEffort(
   ctx: ExtensionContext,
   settings: unknown,
@@ -474,7 +461,7 @@ function recoverRoute(request: ModelRouteRequest, ctx: ExtensionContext) {
 export default function (pi: ExtensionAPI) {
   let autoEffort = false;
   let physicalOverride:
-    | { manual: ModelThinkingLevel; applied: ModelThinkingLevel }
+    | { manual: ModelThinkingLevel; applied: ModelThinkingLevel; used: boolean }
     | undefined;
 
   function restoreManualEffort() {
@@ -484,14 +471,37 @@ export default function (pi: ExtensionAPI) {
       pi.setThinkingLevel(override.manual);
   }
 
-  function disableAutoEffort(ctx: ExtensionContext) {
-    autoEffort = false;
-    restoreManualEffort();
-    setAutoStatus(ctx);
+  pi.registerEntryRenderer<string>(
+    AUTO_EFFORT_ENTRY,
+    (entry, _options, theme) => {
+      const message = entry.data;
+      if (typeof message !== 'string') return;
+      return {
+        render: (width) =>
+          truncateToVisualLines(theme.fg('dim', message), Infinity, width, 1)
+            .visualLines,
+        invalidate() {},
+      };
+    },
+  );
+
+  function setAutoEffort(
+    ctx: ExtensionContext,
+    enabled: boolean,
+    detail = '.',
+  ) {
+    if (autoEffort === enabled) return;
+    autoEffort = enabled;
+    if (!ctx.hasUI) return;
+    const message = `${PREFIX} thinking-auto is ${enabled ? 'on' : 'off'}${detail}`;
+    // Transcript entries survive redraws in Pi without entering the model context.
+    if (ctx.mode === 'tui') pi.appendEntry(AUTO_EFFORT_ENTRY, message);
+    else ctx.ui.notify(message, 'info');
   }
 
   pi.registerCommand('thinking-auto', {
-    description: 'Toggle automatic thinking effort (on/off)',
+    description:
+      'Toggle automatic thinking effort for the next user request (on/off)',
     async handler(args, ctx) {
       const value = args.trim().toLowerCase();
       if (value && value !== 'on' && value !== 'off') {
@@ -506,14 +516,14 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       const enabled = value ? value === 'on' : !autoEffort;
+      if (enabled === autoEffort) return;
       if (!enabled) {
-        if (autoEffort) disableAutoEffort(ctx);
+        setAutoEffort(ctx, false);
         return;
       }
       try {
         await requireClassifier(ctx, pi.getSettings());
       } catch (error) {
-        if (autoEffort) disableAutoEffort(ctx);
         warn(
           ctx,
           error instanceof Error
@@ -522,70 +532,57 @@ export default function (pi: ExtensionAPI) {
         );
         return;
       }
-      if (autoEffort) return;
-      autoEffort = true;
-      setAutoStatus(ctx, idleAutoDetail(ctx.model));
+      setAutoEffort(ctx, true, `. ${AUTO_EFFORT_NOTICE}`);
     },
   });
 
-  pi.on('session_start', (_event, ctx) => {
+  pi.on('session_start', (event, ctx) => {
     autoEffort = false;
     physicalOverride = undefined;
-    setAutoStatus(ctx);
+    // Reloading extensions in the same session must not rearm a consumed setting.
+    if (event.reason === 'reload') return;
+    const settings: unknown = pi.getSettings();
+    const initial =
+      isObject(settings) && isObject(settings.autoRouter)
+        ? settings.autoRouter.thinkingAuto
+        : undefined;
+    if (initial === true)
+      setAutoEffort(ctx, true, ` (settings.json). ${AUTO_EFFORT_NOTICE}`);
+    else if (initial !== undefined && initial !== false)
+      warn(ctx, 'settings.json: autoRouter.thinkingAuto must be a boolean');
   });
-  const resetAutoResult = (_event: unknown, ctx: ExtensionContext) => {
+  const resetAutoResult = () => {
     physicalOverride = undefined;
-    if (autoEffort) setAutoStatus(ctx, idleAutoDetail(ctx.model));
   };
-  // Keep the override through tool continuations and retries, but not after the run.
+  // Keep the override through continuations and retries, but not for the next user turn.
+  pi.on('turn_end', () => {
+    if (physicalOverride) physicalOverride.used = true;
+  });
   pi.on('agent_settled', restoreManualEffort);
-  pi.on('session_shutdown', restoreManualEffort);
+  pi.on('session_shutdown', (event, ctx) => {
+    restoreManualEffort();
+    if (event.reason === 'reload') setAutoEffort(ctx, false, ' after reload.');
+  });
   pi.on('model_select', resetAutoResult);
   pi.on('session_tree', resetAutoResult);
-  pi.on('thinking_level_select', (event, ctx) => {
+  pi.on('thinking_level_select', (event) => {
     if (physicalOverride && event.level !== physicalOverride.applied)
-      resetAutoResult(event, ctx);
+      resetAutoResult();
   });
 
-  async function autoRouteEffort(
-    ctx: ExtensionContext,
-    settings: unknown,
-    classifier: Classifier,
-    route: ModelRoute,
-    prompt: string,
-    signal: AbortSignal | undefined,
-  ): Promise<ModelRoute> {
-    setAutoStatus(ctx, ' (classifying…)');
-    try {
-      const thinkingLevel = await decideEffort(
-        ctx,
-        settings,
-        classifier,
-        route,
-        prompt,
-        signal,
-      );
-      setAutoStatus(ctx, ` → ${thinkingLevel}`);
-      return { ...route, thinkingLevel };
-    } catch (error) {
-      setAutoStatus(ctx, idleAutoDetail(ctx.model));
-      throw error;
-    }
+  function consumeAutoEffort(ctx: ExtensionContext, level: ModelThinkingLevel) {
+    setAutoEffort(ctx, false, `. Thinking effort for this request: ${level}.`);
   }
 
   // A delivered user message precedes request preparation, including queued input.
   pi.on('message_end', async (event, ctx) => {
     const model = ctx.model;
-    if (
-      !autoEffort ||
-      event.message.role !== 'user' ||
-      !model ||
-      model.api === 'pi-virtual'
-    )
+    if (event.message.role !== 'user' || !model || model.api === 'pi-virtual')
       return;
-    const current = pi.getThinkingLevel();
-    const manual =
-      physicalOverride?.applied === current ? physicalOverride.manual : current;
+    // Pi can deliver several messages before one request; keep the override for that batch.
+    if (physicalOverride?.used) restoreManualEffort();
+    if (!autoEffort) return;
+    const manual = pi.getThinkingLevel();
     const signal = ctx.signal;
     const settings = pi.getSettings();
     let classifier: Classifier;
@@ -593,14 +590,14 @@ export default function (pi: ExtensionAPI) {
       classifier = await requireClassifier(ctx, settings, signal);
     } catch (error) {
       if (signal?.aborted) return;
-      disableAutoEffort(ctx);
       warn(
         ctx,
         error instanceof Error ? error.message : 'Invalid classifier settings',
       );
+      setAutoEffort(ctx, false);
       return;
     }
-    const result = await autoRouteEffort(
+    const thinkingLevel = await decideEffort(
       ctx,
       settings,
       classifier,
@@ -611,14 +608,14 @@ export default function (pi: ExtensionAPI) {
       if (!signal?.aborted) throw error;
       return undefined;
     });
-    if (!result) return;
-    const { thinkingLevel } = result;
-    if (ctx.model !== model || pi.getThinkingLevel() !== current) {
-      setAutoStatus(ctx, idleAutoDetail(ctx.model));
+    if (thinkingLevel === undefined) return;
+    if (ctx.model !== model || pi.getThinkingLevel() !== manual) {
+      setAutoEffort(ctx, false, '. The automatic effort was not applied.');
       return;
     }
-    physicalOverride = { manual, applied: thinkingLevel };
+    physicalOverride = { manual, applied: thinkingLevel, used: false };
     pi.setThinkingLevel(thinkingLevel);
+    consumeAutoEffort(ctx, thinkingLevel);
   });
 
   pi.registerVirtualModel({
@@ -641,16 +638,17 @@ export default function (pi: ExtensionAPI) {
           prompt,
           request,
         );
-        return autoEffort
-          ? autoRouteEffort(
-              ctx,
-              settings,
-              classifier,
-              route,
-              prompt,
-              request.signal,
-            )
-          : route;
+        if (!autoEffort) return route;
+        const thinkingLevel = await decideEffort(
+          ctx,
+          settings,
+          classifier,
+          route,
+          prompt,
+          request.signal,
+        );
+        consumeAutoEffort(ctx, thinkingLevel);
+        return { ...route, thinkingLevel };
       }
 
       const pair = recoverRoute(request, ctx);
