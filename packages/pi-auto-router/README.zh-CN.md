@@ -53,16 +53,16 @@ pi install npm:@ichi-h/pi-auto-router
 }
 ```
 
-| 属性 | 必填 | 说明 |
-| --- | --- | --- |
-| `classifier` | 是 | 两项功能共用的[判定模型](https://pi.dev/docs/latest/models#use-decision-models)。可使用 Pi 支持的任何 Jev 兼容模型。固定使用聊天模型、只自动选择思考级别时，仅此项必填。 |
-| `modelAutoMode` | 否 | `router/auto` 的判定频率：`once`（默认）复用第一次选择的模型；`always` 为每次用户请求选择模型。 |
-| `thinkingAuto` | 否 | 启动或打开会话时启用思考级别的自动选择。默认为 `false`；仍可随时用 `/thinking-auto on` 启用。 |
-| `thinkingAutoMode` | 否 | 启用自动选择后的判定频率：`once`（默认）在后续请求中复用第一次选择的级别；`always` 为每次用户请求选择级别。 |
-| `default` | 使用 `router/auto` 时必填 | `router/auto` 必需的默认聊天模型。在没有匹配项、模型判定失败或所选候选模型不可用时使用。 |
-| `default.thinkingEffort` | 否 | 思考级别判定失败时使用的默认级别。未设置时使用 Pi 中当前选定的思考级别。 |
-| `models` | 否 | 可选的聊天模型候选列表。用 `rule` 说明何时使用各模型。`provider` 和 `model` 的组合不得重复，也不能与 `default` 相同。项目配置中的数组会替换用户配置中的数组。用 `pi --list-models` 查看聊天模型 ID。 |
-| `thinkingEffort` | 否 | 覆盖各级别的判定标准。未指定的级别沿用内置标准。 |
+| 属性                     | 必填                      | 说明                                                                                                                                                                                                 |
+| ------------------------ | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classifier`             | 是                        | 两项功能共用的[判定模型](https://pi.dev/docs/latest/models#use-decision-models)。可使用 Pi 支持的任何 Jev 兼容模型。固定使用聊天模型、只自动选择思考级别时，仅此项必填。                             |
+| `modelAutoMode`          | 否                        | `router/auto` 的判定频率：`once`（默认）复用第一次选择的模型；`always` 为每次用户请求选择模型。                                                                                                      |
+| `thinkingAuto`           | 否                        | 启动或打开会话时启用思考级别的自动选择。默认为 `false`；仍可随时用 `/thinking-auto on` 启用。                                                                                                        |
+| `thinkingAutoMode`       | 否                        | 启用自动选择后的判定频率：`once`（默认）在后续请求中复用第一次选择的级别；`always` 为每次用户请求选择级别。                                                                                          |
+| `default`                | 使用 `router/auto` 时必填 | `router/auto` 必需的默认聊天模型。在没有匹配项、模型判定失败或所选候选模型不可用时使用。                                                                                                             |
+| `default.thinkingEffort` | 否                        | 思考级别判定失败时使用的默认级别。未设置时使用 Pi 中当前选定的思考级别。                                                                                                                             |
+| `models`                 | 否                        | 可选的聊天模型候选列表。用 `rule` 说明何时使用各模型。`provider` 和 `model` 的组合不得重复，也不能与 `default` 相同。项目配置中的数组会替换用户配置中的数组。用 `pi --list-models` 查看聊天模型 ID。 |
+| `thinkingEffort`         | 否                        | 覆盖各级别的判定标准。未指定的级别沿用内置标准。                                                                                                                                                     |
 
 ## 行为
 

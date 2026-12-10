@@ -1,4 +1,5 @@
 ---
+
 name: technical-documentation
 description: Use this skill when writing, rewriting, updating, or reviewing technical documentation, including READMEs, user guides, setup instructions, configuration examples, CLI and API references, and developer docs. It helps derive the structure from what readers need to decide or do, and helps rewrite accumulated patches around current behavior. Do not use it for general copyediting or translation, commit messages, or tasks limited to code comments.
 ---

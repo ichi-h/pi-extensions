@@ -53,16 +53,16 @@ The example shows the default frequencies. To try settings not yet in your insta
 }
 ```
 
-| Property | Required | Description |
-| --- | --- | --- |
-| `classifier` | Yes | Any Jev-compatible [decision model](https://pi.dev/docs/latest/models#use-decision-models) available in Pi, shared by both features. The only required setting for automatic effort with a fixed chat model. |
-| `modelAutoMode` | No | Frequency for `router/auto`: `once` (default) reuses the model chosen for the first request; `always` chooses a model for each user request. |
-| `thinkingAuto` | No | Enable automatic effort when starting or opening a session. Defaults to `false`; `/thinking-auto on` can still enable it on demand. |
-| `thinkingAutoMode` | No | Frequency while automatic effort is enabled: `once` (default) reuses the first level for later requests; `always` chooses a level for each user request. |
-| `default` | For `router/auto` | Default chat model, required for `router/auto`. Used if no candidate matches, the routing decision fails, or the selected candidate is unavailable. |
-| `default.thinkingEffort` | No | Default level if the effort decision fails. If unset, uses the thinking level currently selected in Pi. |
-| `models` | No | Optional chat model candidates. Each `rule` says when to use its model. `provider`/`model` pairs must be unique, including `default`. The project array replaces the user array. Find chat model IDs with `pi --list-models`. |
-| `thinkingEffort` | No | Overrides the decision criteria for each level. Omitted levels keep their built-in criteria. |
+| Property                 | Required          | Description                                                                                                                                                                                                                   |
+| ------------------------ | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classifier`             | Yes               | Any Jev-compatible [decision model](https://pi.dev/docs/latest/models#use-decision-models) available in Pi, shared by both features. The only required setting for automatic effort with a fixed chat model.                  |
+| `modelAutoMode`          | No                | Frequency for `router/auto`: `once` (default) reuses the model chosen for the first request; `always` chooses a model for each user request.                                                                                  |
+| `thinkingAuto`           | No                | Enable automatic effort when starting or opening a session. Defaults to `false`; `/thinking-auto on` can still enable it on demand.                                                                                           |
+| `thinkingAutoMode`       | No                | Frequency while automatic effort is enabled: `once` (default) reuses the first level for later requests; `always` chooses a level for each user request.                                                                      |
+| `default`                | For `router/auto` | Default chat model, required for `router/auto`. Used if no candidate matches, the routing decision fails, or the selected candidate is unavailable.                                                                           |
+| `default.thinkingEffort` | No                | Default level if the effort decision fails. If unset, uses the thinking level currently selected in Pi.                                                                                                                       |
+| `models`                 | No                | Optional chat model candidates. Each `rule` says when to use its model. `provider`/`model` pairs must be unique, including `default`. The project array replaces the user array. Find chat model IDs with `pi --list-models`. |
+| `thinkingEffort`         | No                | Overrides the decision criteria for each level. Omitted levels keep their built-in criteria.                                                                                                                                  |
 
 ## Behavior
 
