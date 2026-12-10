@@ -55,6 +55,7 @@ interface SetupOptions {
   unauthenticatedProviders?: string[];
   supportsClassification?: boolean;
   hasUI?: boolean;
+  mode?: ExtensionContext['mode'];
 }
 
 function setup({
@@ -68,6 +69,7 @@ function setup({
   unauthenticatedProviders = [],
   supportsClassification = true,
   hasUI = true,
+  mode = 'rpc',
 }: SetupOptions = {}) {
   type Virtual = Parameters<ExtensionAPI['registerVirtualModel']>[0];
   let definition: Virtual | undefined;
@@ -89,6 +91,7 @@ function setup({
     | ((event: SessionShutdownEvent, ctx: ExtensionContext) => void)
     | undefined;
   const notify = mock((_message: string, _type: string) => {});
+  const appendEntry = mock((_type: string, _data: string) => {});
   const setStatus = mock((_key: string, _text: string | undefined) => {});
   const calls: ({ context: ClassifierContext } & ClassifierOptions)[] = [];
   const lookups: string[][] = [];
@@ -127,6 +130,7 @@ function setup({
     setThinkingLevel: (level: ModelThinkingLevel) => {
       thinkingLevel = level;
     },
+    appendEntry,
     registerEntryRenderer: () => {},
     registerCommand: (
       name: string,
@@ -140,7 +144,7 @@ function setup({
   };
   const ctx = {
     hasUI,
-    mode: 'rpc',
+    mode,
     ui: { notify, setStatus },
     model,
     isIdle: () => true,
@@ -199,6 +203,10 @@ function setup({
     calls,
     lookups,
     notify,
+    decisions: () =>
+      appendEntry.mock.calls
+        .filter(([type]) => type === 'pi-auto-router:decision')
+        .map(([, text]) => text),
     setStatus,
     start: (reason: SessionStartEvent['reason'] = 'startup') =>
       startSession(
@@ -242,7 +250,7 @@ function setup({
 
 test('asks only about the model, uses the real user prompt, and passes through the manual effort', async () => {
   const signal = new AbortController().signal;
-  const { calls, lookups, route, session } = setup();
+  const { calls, decisions, lookups, route, session } = setup({ mode: 'tui' });
   session.projection.push({
     role: 'custom',
     customType: 'extension',
@@ -257,6 +265,7 @@ test('asks only about the model, uses the real user prompt, and passes through t
   expect(result.model.provider).toBe(astra.provider);
   expect(result.thinkingLevel).toBe('medium');
   expect(result.state).toBeUndefined();
+  expect(decisions()).toEqual(['[pi-auto-router] Model: other-chat/same-id']);
   expect(lookups).toEqual([
     ['classifier', classifier.provider, classifier.model],
   ]);
@@ -371,7 +380,8 @@ test.each([
 ] as const)(
   'routes independently with modelAutoMode=%s and thinkingAutoMode=%s',
   async (modelAutoMode, thinkingAutoMode, provider, thinkingLevel, questions) => {
-    const { calls, route, session, start } = setup({
+    const { calls, decisions, route, session, start } = setup({
+      mode: 'tui',
       config: { ...rules, modelAutoMode, thinkingAuto: true, thinkingAutoMode },
       respondToClassifier: (context) => {
         const second = context.state.prompt === 'Second prompt';
@@ -392,6 +402,16 @@ test.each([
       { role: 'user', content: 'Second prompt', timestamp: 1 },
     ];
     expect(await route()).toMatchObject({ model: { provider }, thinkingLevel });
+    const firstDecision =
+      '[pi-auto-router] Model: openai/same-id · Thinking effort: high';
+    const secondDecision = [
+      ...(modelAutoMode === 'always' ? ['Model: other-chat/same-id'] : []),
+      ...(thinkingAutoMode === 'always' ? ['Thinking effort: low'] : []),
+    ].join(' · ');
+    expect(decisions()).toEqual([
+      firstDecision,
+      ...(secondDecision ? [`[pi-auto-router] ${secondDecision}`] : []),
+    ]);
     expect(
       calls.flatMap(({ context }) => Object.keys(context.questions)),
     ).toEqual([...questions]);
@@ -441,6 +461,7 @@ test.each([
   async (thinkingAutoMode, secondLevel, decisions) => {
     const {
       calls,
+      decisions: shownDecisions,
       deliverPhysical,
       manualLevel,
       settled,
@@ -448,6 +469,7 @@ test.each([
       toggle,
       turnEnd,
     } = setup({
+      mode: 'tui',
       config: { classifier, thinkingAuto: true, thinkingAutoMode },
       respondToClassifier: (context) => ({
         answers: {
@@ -470,6 +492,12 @@ test.each([
     await toggle('off');
     expect(await deliverPhysical('Manual prompt')).toBe('medium');
     expect(calls).toHaveLength(decisions);
+    expect(shownDecisions()).toEqual([
+      '[pi-auto-router] Thinking effort: high',
+      ...(thinkingAutoMode === 'always'
+        ? ['[pi-auto-router] Thinking effort: low']
+        : []),
+    ]);
   },
 );
 
@@ -885,12 +913,13 @@ test('bounds the amount of user text sent in the decision request', async () => 
 });
 
 test.each(['before', 'returns', 'throws'] as const)(
-  'propagates user cancellation (%s) without default or warnings',
+  'propagates user cancellation (%s) without default, warnings, or decision notices',
   async (path) => {
     const controller = new AbortController();
     const reason = new Error('User cancelled');
     if (path === 'before') controller.abort(reason);
-    const { route, calls, notify } = setup({
+    const { route, calls, decisions, notify } = setup({
+      mode: 'tui',
       respondToClassifier: () => {
         controller.abort(reason);
         if (path === 'throws') throw new Error('Provider error');
@@ -900,6 +929,7 @@ test.each(['before', 'returns', 'throws'] as const)(
     await expect(route({ signal: controller.signal })).rejects.toBe(reason);
     expect(calls).toHaveLength(path === 'before' ? 0 : 1);
     expect(notify).not.toHaveBeenCalled();
+    expect(decisions()).toEqual([]);
   },
 );
 

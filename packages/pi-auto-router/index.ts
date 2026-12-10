@@ -32,6 +32,7 @@ type Classifier = ModelTypeMap['classifier'];
 
 const PREFIX = '[pi-auto-router]';
 const AUTO_EFFORT_ENTRY = 'pi-auto-router:thinking-auto';
+const AUTO_DECISION_ENTRY = 'pi-auto-router:decision';
 const AUTO_EFFORT_NOTICE = {
   once: 'Thinking effort will be selected once and reused for later user requests.',
   always:
@@ -499,9 +500,8 @@ export default function (pi: ExtensionAPI) {
       pi.setThinkingLevel(override.manual);
   }
 
-  pi.registerEntryRenderer<string>(
-    AUTO_EFFORT_ENTRY,
-    (entry, _options, theme) => {
+  for (const entryType of [AUTO_EFFORT_ENTRY, AUTO_DECISION_ENTRY]) {
+    pi.registerEntryRenderer<string>(entryType, (entry, _options, theme) => {
       const message = entry.data;
       if (typeof message !== 'string') return;
       return {
@@ -510,8 +510,24 @@ export default function (pi: ExtensionAPI) {
             .visualLines,
         invalidate() {},
       };
-    },
-  );
+    });
+  }
+
+  function showAutoDecision(
+    ctx: ExtensionContext,
+    {
+      model,
+      thinkingLevel,
+    }: Partial<Pick<ModelRoute, 'model' | 'thinkingLevel'>>,
+  ) {
+    if (!ctx.hasUI || ctx.mode !== 'tui') return;
+    const parts: string[] = [];
+    if (model) parts.push(`Model: ${model.provider}/${model.id}`);
+    if (thinkingLevel !== undefined)
+      parts.push(`Thinking effort: ${thinkingLevel}`);
+    if (parts.length > 0)
+      pi.appendEntry(AUTO_DECISION_ENTRY, `${PREFIX} ${parts.join(' · ')}`);
+  }
 
   function setAutoEffort(
     ctx: ExtensionContext,
@@ -612,7 +628,7 @@ export default function (pi: ExtensionAPI) {
   function recordAutoEffort(ctx: ExtensionContext, level: ModelThinkingLevel) {
     if (effortMode !== 'once' || fixedEffort !== undefined) return;
     fixedEffort = level;
-    if (ctx.hasUI)
+    if (ctx.hasUI && ctx.mode !== 'tui')
       ctx.ui.notify(`${PREFIX} Thinking effort fixed at ${level}.`, 'info');
   }
 
@@ -627,9 +643,10 @@ export default function (pi: ExtensionAPI) {
     const manual = pi.getThinkingLevel();
     const signal = ctx.signal;
     const settings = pi.getSettings();
+    const previousEffort = fixedEffort;
     let thinkingLevel: ModelThinkingLevel;
-    if (fixedEffort !== undefined) {
-      thinkingLevel = clampThinkingLevel(model, fixedEffort);
+    if (previousEffort !== undefined) {
+      thinkingLevel = clampThinkingLevel(model, previousEffort);
     } else {
       let classifier: Classifier;
       try {
@@ -663,6 +680,7 @@ export default function (pi: ExtensionAPI) {
     physicalOverride = { manual, applied: thinkingLevel, used: false };
     pi.setThinkingLevel(thinkingLevel);
     recordAutoEffort(ctx, thinkingLevel);
+    if (previousEffort === undefined) showAutoDecision(ctx, { thinkingLevel });
   });
 
   pi.registerVirtualModel({
@@ -691,6 +709,8 @@ export default function (pi: ExtensionAPI) {
             settings,
             request.signal,
           ));
+        const selectModel = fixedModel === undefined;
+        const selectEffort = autoEffort && fixedEffort === undefined;
         let route: ModelRoute;
         if (fixedModel) {
           const model = findPhysicalModel(ctx, fixedModel);
@@ -745,6 +765,10 @@ export default function (pi: ExtensionAPI) {
             model: route.model.id,
           };
         }
+        showAutoDecision(ctx, {
+          ...(selectModel && { model: route.model }),
+          ...(selectEffort && { thinkingLevel: route.thinkingLevel }),
+        });
         return route;
       }
 

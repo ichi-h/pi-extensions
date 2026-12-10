@@ -204,21 +204,21 @@ test.each(['error', 'length'] as const)(
         noTools: 'all',
       });
       const notify = mock((_message: string, _type: string) => {});
-      const thinkingNotices = () =>
+      const transcriptNotices = (type: string) =>
         sessionManager
           .buildContextEntries()
           .flatMap((entry) =>
-            entry.type === 'custom' &&
-            entry.customType === 'pi-auto-router:thinking-auto'
+            entry.type === 'custom' && entry.customType === type
               ? [entry.data]
               : [],
           );
+      const decisions = () => transcriptNotices('pi-auto-router:decision');
       try {
         await session.bindExtensions({
           mode: 'tui',
           uiContext: { notify } as unknown as ExtensionUIContext,
         });
-        expect(thinkingNotices()).toEqual([
+        expect(transcriptNotices('pi-auto-router:thinking-auto')).toEqual([
           expect.stringContaining(
             'thinking-auto is on (settings.json). Thinking effort will be selected once',
           ),
@@ -229,6 +229,9 @@ test.each(['error', 'length'] as const)(
         await session.setModel(router);
         session.setThinkingLevel('low');
         await session.prompt('First prompt with long context. '.repeat(300));
+        expect(decisions()).toEqual([
+          '[pi-auto-router] Model: test-chat/sol · Thinking effort: medium',
+        ]);
         await session.prompt('/thinking-auto off');
         await session.prompt('/thinking-auto on');
         await session.prompt('Second prompt');
@@ -252,10 +255,14 @@ test.each(['error', 'length'] as const)(
         for (const call of summaries)
           expect(call).toEqual(['chat', 'sol', 'medium']);
         expect(trace.at(-1)).toEqual(['chat', 'astra', 'high']);
-        expect(notify).toHaveBeenCalledWith(
-          '[pi-auto-router] Thinking effort fixed at high.',
-          'info',
-        );
+        expect(
+          decisions().filter((text) =>
+            String(text).includes('test-chat/astra'),
+          ),
+        ).toEqual([
+          '[pi-auto-router] Model: test-chat/astra · Thinking effort: high',
+        ]);
+        expect(notify).not.toHaveBeenCalled();
         expect(
           sessionManager
             .buildSessionProjection()
@@ -280,6 +287,9 @@ test.each(['error', 'length'] as const)(
           ['chat', 'sol', 'medium'],
         ]);
         expect(session.thinkingLevel).toBe('low');
+        expect(decisions().slice(-1)).toEqual([
+          '[pi-auto-router] Thinking effort: medium',
+        ]);
         await session.prompt('/thinking-auto off');
         trace.length = 0;
         await session.prompt('Manual effort prompt');
