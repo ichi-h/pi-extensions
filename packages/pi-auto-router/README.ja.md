@@ -2,13 +2,13 @@
 
 [English](README.md) · **日本語** · [简体中文](README.zh-CN.md)
 
-Pi Auto Router は、仮想モデル `router/auto` を追加します。この仮想モデルは判定モデルでプロンプトを分類し、Pi のモデルカタログにある任意のプロバイダーのチャットモデルに振り分けます。組み込みのプロバイダー、`models.json` で設定したプロバイダー、他の拡張機能が登録したプロバイダーに対応しています。
+Pi Auto Router は仮想モデル `router/auto` を追加します。新しいユーザープロンプトごとに判定モデルを使い、設定したルールに最も合うチャットモデルと、必要な Thinking Effort を選びます。Pi の組み込みプロバイダー、`models.json` で設定したプロバイダー、他の拡張機能が登録したプロバイダーに対応しています。
 
 ## 利用者向けガイド
 
 ### インストール
 
-仮想モデル API と有効な設定を取得する API を備えた Pi Coding Agent 1.8.0 以降が必要です。パッケージが npm に公開された後は、次のコマンドでインストールできます。
+Pi Coding Agent 1.8.0 以降が必要です。パッケージが npm に公開された後は、次のコマンドでインストールできます。
 
 ```bash
 pi install npm:@ichi-h/pi-auto-router
@@ -16,68 +16,77 @@ pi install npm:@ichi-h/pi-auto-router
 
 ### 設定
 
-Pi の `settings.json` に `autoRouter` を追加します。ユーザー設定には `~/.pi/agent/settings.json`（`PI_CODING_AGENT_DIR` が設定されている場合は `$PI_CODING_AGENT_DIR/settings.json`）、信頼済みプロジェクトには `.pi/settings.json` を使用してください。Pi は、カテゴリごとの項目も含めて、プロジェクト設定とユーザー設定をマージします。ファイルを編集した後は、Pi を再起動するか、`/reload` を実行してください。
+ユーザー設定の `~/.pi/agent/settings.json`（`PI_CODING_AGENT_DIR` が設定されている場合は `$PI_CODING_AGENT_DIR/settings.json`）、または信頼済みプロジェクトの `.pi/settings.json` に `autoRouter` を追加します。Pi はオブジェクトをマージしますが、プロジェクトの `models` 配列はユーザー設定への追記ではなく置換です。編集後は Pi を再起動するか、`/reload` を実行してください。
 
 ```json
 {
   "autoRouter": {
     "classifier": { "provider": "typesafe", "model": "jev-latest" },
     "default": {
-      "provider": "anthropic",
-      "model": "claude-haiku-4-5",
-      "thinkingEffort": "low"
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "thinkingEffort": "medium",
+      "rule": "Choose for general-purpose work unless another model is clearly better suited."
     },
-    "categories": {
-      "code-review": {
-        "description": "Review a diff for bugs, regressions, and missing tests.",
+    "models": [
+      {
         "provider": "openai",
         "model": "gpt-6-luna",
-        "thinkingEffort": "auto"
+        "rule": "Choose for narrow, well-defined tasks with predictable outcomes."
+      },
+      {
+        "provider": "openai",
+        "model": "gpt-6.2-astra",
+        "rule": "Choose for difficult tasks that require deep reasoning or nuanced judgment."
       }
+    ],
+    "thinkingEffort": {
+      "high": "Use for difficult reasoning, conflicting evidence, or costly mistakes."
     }
   }
 }
 ```
 
-### 設定項目一覧
+| 項目             | 必須   | 説明                                                                                                                                                                                                                                   |
+| ---------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classifier`     | はい   | 判定に使用する Pi の分類モデル。`provider` と `model` に正確な ID を指定します。モデル ID に `/` が含まれていても、そのまま指定します。                                                                                                    |
+| `default`        | はい   | 通常の判定候補と、判定失敗時の退避先を兼ねるチャットモデル。`provider`、`model`、モデルが対応する固定の `thinkingEffort` が必須です。`rule` を省略すると、他の候補が明確に適していない場合にこのモデルを選ぶ組み込み基準が使われます。 |
+| `models`         | いいえ | `default` 以外のチャットモデル。各要素に `provider`、`model`、空でない `rule` を指定します。同じ `provider` ＋ `model` の組み合わせは重複できません。空または省略時は Thinking Effort のみ判定します。                                 |
+| `thinkingEffort` | いいえ | レベルごとの判定基準。省略したレベルは組み込み基準を使用します。指定できるキーは `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` です。`default.thinkingEffort` とは独立しています。                                         |
 
-表のパスは `autoRouter` からの相対パスです。`[category]` は `code-review` などの任意のカテゴリ名に置き換えてください。
+### 使い方と動作
 
-| プロパティ                          | 型           | 必須                     | 説明                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------- | ------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `provider`                          | 文字列       | 各モデル参照で必須       | Pi に登録された正確なプロバイダー ID です。`classifier`、`default`、各カテゴリを設定する際に、`model` と併せて指定します。                                                                                                                                                                                                     |
-| `model`                             | 文字列       | 各モデル参照で必須       | `provider` 内での正確なモデル ID です。`/` を含む ID はそのまま記述し、先頭にプロバイダー ID を付けないでください。`default` と各カテゴリには、仮想モデルではなくチャットモデルを指定します。                                                                                                                                  |
-| `thinkingEffort`                    | 文字列       | いいえ                   | `default` または `categories.[category]` に指定します。`classifier` には指定しません。固定値には `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` を指定できます。ルーターは指定値をそのまま渡し、振り分け先が非対応の場合は Pi が調整します。自動判定には `auto` または空文字列を指定するか、設定を省略します。      |
-| `classifier`                        | オブジェクト | いいえ                   | チャットモデルではなく、Pi の `classifier` 型の判定モデルを指定します。各判定には、直近のユーザーメッセージから最大 16,000 文字と、その判定の選択基準が渡されます。省略すると分類のためにテキストを送信せず、フォールバック先を使用します。モデル ID は Pi のモデルドキュメントの **Use decision models** を参照してください。 |
-| `default`                           | オブジェクト | カテゴリがない場合       | 分類をスキップした場合、分類に失敗した場合、設定済みのカテゴリが選ばれなかった場合の振り分け先です。コンテキスト圧縮時の要約など、直接呼び出しにも使用します。省略すると、最初に設定されたカテゴリのモデルをフォールバック先として使用します。                                                                                 |
-| `categories`                        | オブジェクト | `default` を省略する場合 | カテゴリ名と振り分け先の対応を定義します。`default` を省略する場合は、少なくとも 1 件のカテゴリを設定してください。空または省略した場合は、カテゴリ判定のみをスキップします。                                                                                                                                                  |
-| `categories.[category]`             | オブジェクト | いいえ                   | 個別のカテゴリを定義します。`provider` と `model` で振り分け先を指定し、必要に応じて `description` と `thinkingEffort` も設定できます。                                                                                                                                                                                        |
-| `categories.[category].description` | 文字列       | いいえ                   | 分類器に、どのような場合にこのカテゴリを選ぶべきかを伝えます。省略時はカテゴリ名を使用します。                                                                                                                                                                                                                                 |
+`/model` で `router/auto` を選択するか、`pi --model router/auto` で起動します。チャットモデルの ID は `pi --list-models` で確認し、判定モデルとチャットモデルの認証は通常どおり Pi で設定してください。
 
-### 使い方
+- 新しいユーザー入力ごとに、直近のユーザーメッセージのテキストを最大 16,000 文字と判定基準を `classifier` に渡し、モデルと Thinking Effort を 1 回の判定呼び出しで別々に質問します。判定されたレベルが選択モデルで非対応の場合は、Pi 標準のルールで調整します。通常の判定で `default` が選ばれた場合も、判定されたレベルを使います。
+- タイムアウト、無効な判定結果、画像のみの入力などで判定できない場合は、理由と退避先を警告し、設定済みの `default` のモデルと Thinking Effort をセットで使います。ユーザーによるキャンセルは退避せずに中断します。
+- ツール実行後の継続や再試行では、同じターンのペアを引き継ぎます。圧縮の要約などの直接呼び出しでは、直近に正常応答したモデルと Thinking Effort を再利用します。まだ正常応答がなければ、再判定や警告なしで `default` の設定を使います。
 
-`/model` で `router/auto` を選択するか、`pi --model router/auto` で Pi を起動します。チャットモデルの ID は `pi --list-models` で確認し、プロバイダーの認証は通常どおり Pi で設定してください。選択されたチャットモデルがカタログにない場合や、有効な認証情報がない場合、Pi は別のモデルに切り替えずエラーを返します。
+### 旧形式からの移行
 
-Thinking Effort の自動判定では、振り分け先が決まった後、同じ判定モデルに別の質問を送ります。選択肢は振り分け先が対応するレベルに限られます。カテゴリと Thinking Effort の両方を判定する場合、判定モデルの呼び出しは 2 回です。作業の種類や量ではなく、複雑性、要件の明確さ、不確実性、推論の深さ、探索範囲、検証の必要性、失敗時の影響を見て、必要な品質を達成できる最小のレベルを選びます。
-
-同じセッション分岐では、設定と一致する限り振り分け先を再利用しますが、Thinking Effort はユーザーの新しいプロンプトごとに判定します。対応レベルが 1 つだけの場合は判定を行いません。ユーザーのテキストがない場合や判定結果が得られない場合は、`medium` を振り分け先の対応レベルに調整して使用します。コンテキスト圧縮時の要約などの直接呼び出しはフォールバック先を使用し、自動判定を行いません。ツール実行後の処理と再試行では、進行中のターンのモデルと Thinking Effort を引き継ぎます。
+1. `classifier` に `provider` と `model` の両方を指定します。すでに両方を設定している場合は、そのまま使用できます。
+2. `categories` を削除し、モデルごとに選ぶ条件を `models[].rule` にまとめます。同じモデルを複数カテゴリで使っていた場合は、ルールを 1 件に統合します。`default` は `models` に重複登録しません。
+3. `default` を明示し、`thinkingEffort` をそのモデルが対応する固定値に変更します。`auto`、空文字列、省略は使えません。旧案の `fallback` も `default` に置き換えてください。カテゴリごとの固定レベルに代わり、判定基準を変えたいレベルだけ `autoRouter.thinkingEffort` で上書きします。
 
 ## 開発者向けガイド
 
-### ローカルのコードで試す
+### ローカルで試す
 
-パッケージの設定を変更せずに拡張機能を試すには、リポジトリのルートから次のコマンドを実行してください。
+リポジトリのルートで実行してください。
 
 ```bash
 pi --offline --no-extensions -e ./packages/pi-auto-router --list-models router/auto
+bun test packages/pi-auto-router
 ```
 
-### パッケージ化と公開
+### 判定方式の比較
 
-リポジトリのルートで実行してください。
+同じ判定モデル・同じルールで、人手ラベルを付けたプロンプト群に対し、2 問を 1 回で送る方式と、モデルを選んでから対応レベルだけを質問する逐次方式を比較します。モデルの正解率と方式間の一致率、Effort の過小判定率（特に難しい依頼）、非対応レベルの調整率、退避率、判定呼び出し合計の入力トークン数と待ち時間（p50/p95）を記録します。新規ターンごとの比較と、モデル判定を分岐内で再利用していた旧版との会話全体の比較は分けて集計してください。[TypeSafe の複数質問の例](https://docs.typesafe.ai/cookbooks/parallel_questions.md)も参照できます。
+
+### パッケージ化と公開
 
 ```bash
 npm pack ./packages/pi-auto-router
 ```
 
-生成されたアーカイブを利用する際、ビルド手順は不要で、実行時にワークスペースの依存関係も必要ありません。公開するには、パッケージのスコープへの公開権限を持つアカウントで `packages/pi-auto-router` 内から `npm publish` を実行してください。
+生成されたアーカイブの利用にビルド手順やワークスペースの依存関係は不要です。公開するには、公開権限のあるアカウントで `packages/pi-auto-router` 内から `npm publish` を実行してください。

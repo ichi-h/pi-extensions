@@ -2,13 +2,13 @@
 
 [English](README.md) · [日本語](README.ja.md) · **简体中文**
 
-Pi Auto Router 添加了虚拟模型 `router/auto`。它使用判定模型对提示词进行分类，再将其路由到 Pi 模型目录中任意提供商的聊天模型。它支持内置提供商、在 `models.json` 中配置的提供商，以及其他扩展注册的提供商。
+Pi Auto Router 添加了虚拟模型 `router/auto`。它会针对每条新的用户提示，按规则选择最合适的聊天模型和所需的思考级别。它支持 Pi 内置的提供商、在 `models.json` 中配置的提供商，以及其他扩展注册的提供商。
 
 ## 用户指南
 
 ### 安装
 
-需要 Pi Coding Agent 1.8.0 或更高版本，并且需要虚拟模型 API 和用于读取生效设置的 API。软件包发布到 npm 后，可运行以下命令安装：
+需要 Pi Coding Agent 1.8.0 或更高版本。软件包发布到 npm 后，可运行：
 
 ```bash
 pi install npm:@ichi-h/pi-auto-router
@@ -16,68 +16,77 @@ pi install npm:@ichi-h/pi-auto-router
 
 ### 配置
 
-在 Pi 的 `settings.json` 中添加 `autoRouter`。用户设置使用 `~/.pi/agent/settings.json`（如果设置了 `PI_CODING_AGENT_DIR`，则使用 `$PI_CODING_AGENT_DIR/settings.json`）；受信任的项目使用 `.pi/settings.json`。Pi 会合并项目设置和用户设置，包括各个类别的条目。编辑文件后，请重启 Pi 或运行 `/reload`。
+在用户设置 `~/.pi/agent/settings.json`（如果设置了 `PI_CODING_AGENT_DIR`，则使用 `$PI_CODING_AGENT_DIR/settings.json`），或受信任项目的 `.pi/settings.json` 中添加 `autoRouter`。Pi 会合并对象，但项目级 `models` 数组会替换用户级数组，而不是向其追加条目。编辑后请重启 Pi 或运行 `/reload`。
 
 ```json
 {
   "autoRouter": {
     "classifier": { "provider": "typesafe", "model": "jev-latest" },
     "default": {
-      "provider": "anthropic",
-      "model": "claude-haiku-4-5",
-      "thinkingEffort": "low"
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "thinkingEffort": "medium",
+      "rule": "Choose for general-purpose work unless another model is clearly better suited."
     },
-    "categories": {
-      "code-review": {
-        "description": "Review a diff for bugs, regressions, and missing tests.",
+    "models": [
+      {
         "provider": "openai",
         "model": "gpt-6-luna",
-        "thinkingEffort": "auto"
+        "rule": "Choose for narrow, well-defined tasks with predictable outcomes."
+      },
+      {
+        "provider": "openai",
+        "model": "gpt-6.2-astra",
+        "rule": "Choose for difficult tasks that require deep reasoning or nuanced judgment."
       }
+    ],
+    "thinkingEffort": {
+      "high": "Use for difficult reasoning, conflicting evidence, or costly mistakes."
     }
   }
 }
 ```
 
-### 配置项参考
-
-表中的路径都相对于 `autoRouter`。请将 `[category]` 替换为自定义的类别名称，例如 `code-review`。
-
-| 属性                                | 类型   | 是否必填           | 说明                                                                                                                                                                                                                                                      |
-| ----------------------------------- | ------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                          | 字符串 | 每个模型引用都必填 | 在 Pi 中注册的准确提供商 ID。在 `classifier`、`default` 和各类别的配置中，与 `model` 一起设置。                                                                                                                                                           |
-| `model`                             | 字符串 | 每个模型引用都必填 | `provider` 下的准确模型 ID。请保留 ID 中的 `/`，不要在前面添加提供商 ID。`default` 和各类别必须指向实际聊天模型，而非虚拟模型。                                                                                                                           |
-| `thinkingEffort`                    | 字符串 | 否                 | 在 `default` 或 `categories.[category]` 中设置，不用于 `classifier`。固定级别：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。路由器原样传递固定值，Pi 会调整目标模型不支持的级别。设置为 `auto`、留空或省略时，自动判定思考级别。            |
-| `classifier`                        | 对象   | 否                 | 指向 Pi 中类型为 `classifier` 的判定模型，而非聊天模型。每次判定会收到最近一条用户消息中最多 16,000 个字符的文本，以及该次判定的选择标准。如果省略，将直接使用备用路由，不会发送文本进行分类。模型 ID 请参阅 Pi 模型文档的 **Use decision models** 一节。 |
-| `default`                           | 对象   | 未配置任何类别时   | 在跳过分类、分类失败或未选中已配置类别时使用的备用路由，也用于上下文压缩摘要等直接调用。如果省略，则使用第一个已配置类别的模型作为备用模型。                                                                                                              |
-| `categories`                        | 对象   | 省略 `default` 时  | 将类别名称映射到路由。省略 `default` 时至少配置一个类别。如果此对象为空或未配置，则仅跳过类别判定。                                                                                                                                                       |
-| `categories.[category]`             | 对象   | 否                 | 定义一条具名路由。通过 `provider` 和 `model` 指定目标，也可以设置 `description` 和 `thinkingEffort`。                                                                                                                                                     |
-| `categories.[category].description` | 字符串 | 否                 | 告诉分类器何时选择该类别。省略时使用类别名称。                                                                                                                                                                                                            |
+| 配置项           | 是否必填 | 说明                                                                                                                                                                               |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classifier`     | 是       | 用于路由判定的 Pi 分类模型。指定准确的 `provider` 和 `model` ID；如果模型 ID 中包含 `/`，请保留。                                                                                      |
+| `default`        | 是       | 既是常规候选，也是判定失败时的备用聊天模型。必须指定 `provider`、`model` 和模型支持的固定 `thinkingEffort`。省略 `rule` 时，内置规则会在没有其他模型明显更合适的情况下选择该模型。 |
+| `models`         | 否       | `default` 以外的聊天模型。每个条目必须指定 `provider`、`model` 和非空的 `rule`。不可重复同一提供商和模型的组合。为空或省略时，只判定思考级别。                                     |
+| `thinkingEffort` | 否       | 各思考级别的判定标准，可设置 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。未指定的级别保留内置标准。此设置独立于 `default.thinkingEffort`。                          |
 
 ### 使用路由器
 
-通过 `/model` 选择 `router/auto`，或者用 `pi --model router/auto` 启动 Pi。使用 `pi --list-models` 查找聊天模型 ID，并按 Pi 的常规方式配置提供商的身份验证。如果选中的聊天模型不在目录中，或者没有有效的身份验证凭据，Pi 会报错，而不会切换到其他模型。
+在 `/model` 中选择 `router/auto`，或用 `pi --model router/auto` 启动 Pi。使用 `pi --list-models` 查找聊天模型 ID，并在 Pi 中为判定模型和聊天模型配置身份验证。
 
-自动判定思考级别时，路由器先确定目标聊天模型，再向同一个判定模型提出另一个问题。候选级别仅限目标模型支持的级别。如果类别和思考级别都需要判定，则调用判定模型两次。判定依据是任务的复杂性、明确程度、不确定性、推理深度、探索范围、验证需求和失败影响，不以任务类型或工作量为准。应选择能达到所需质量的最低级别。
+- 每条新用户提示最多发送 16,000 个字符的用户文本，以及判定标准。路由器在一次调用中分别询问模型匹配度和所需的思考级别。如果选择的聊天模型不支持判定级别，则按 Pi 的标准规则调整。正常判定选中 `default` 时，仍使用判定出的级别。
+- 超时、结果无效或提示只有图片等情况导致无法获得有效组合时，路由器会提示原因和备用目标，并使用配置中的 `default` 模型及其固定思考级别。用户取消时直接中止，不切换到备用配置。
+- 工具调用后的后续处理和重试沿用当前轮次的组合。上下文压缩摘要等直接调用会复用最近一次成功响应的模型和思考级别。如果尚无成功响应，则直接使用 `default` 的组合，不警告，也不重新判定。
 
-在同一会话分支上，只要目标仍符合设置，路由器就会复用已选中的目标，但会针对每条新用户提示重新判定思考级别。如果目标只支持一个级别，则不再询问判定模型。没有用户文本或无法取得有效判定结果时，以 `medium` 为默认值，并按目标支持的级别调整。上下文压缩摘要等直接调用使用备用路由，不进行自动判定。工具调用后的后续处理和重试会沿用当前轮次的模型和思考级别。
+### 从旧配置迁移
+
+1. 在 `classifier` 中同时指定 `provider` 和 `model`。如果已指定这两项，可以保留原有配置。
+2. 删除 `categories`，将类别说明整理为 `models[].rule`。多个类别使用同一模型时，请合并规则。不要在 `models` 中重复填写 `default`。
+3. 显式设置 `default`，并指定模型支持的固定 `thinkingEffort`；不可省略或使用 `auto`、空字符串。如果使用了草案中的 `fallback`，请改为 `default`。如需自定义思考级别判定，请仅覆盖 `autoRouter.thinkingEffort` 中需要修改的级别，不再按类别指定固定级别。
 
 ## 开发者指南
 
 ### 试用本地代码
 
-若要在不更改软件包设置的情况下试用此扩展，请在仓库根目录运行：
+在仓库根目录运行：
 
 ```bash
 pi --offline --no-extensions -e ./packages/pi-auto-router --list-models router/auto
+bun test packages/pi-auto-router
 ```
 
-### 打包和发布
+### 比较判定方式
 
-在仓库根目录运行：
+使用相同的判定模型、规则和人工标注的提示词，对比一次调用包含两个问题与分两次依次判定的方式。逐次判定的第二个问题仅提供所选模型支持的级别。记录模型选择正确率和一致率、思考级别低估率（尤其是困难任务）、不支持级别的调整率、切换到备用配置的比例、输入令牌总数和延迟（p50/p95）。按轮次比较判定开销，并与旧版在分支内复用模型选择的整段会话成本分开统计。也可参阅 [TypeSafe 的多问题示例](https://docs.typesafe.ai/cookbooks/parallel_questions.md)。
+
+### 打包和发布
 
 ```bash
 npm pack ./packages/pi-auto-router
 ```
 
-生成的归档包无需构建，运行时也不需要工作区依赖项。发布时，请使用有权在该软件包作用域下发布的账号，在 `packages/pi-auto-router` 目录内运行 `npm publish`。
+生成的归档包无需构建，运行时也不需要工作区依赖项。发布时，请使用有发布权限的账号，在 `packages/pi-auto-router` 目录内运行 `npm publish`。

@@ -2,13 +2,13 @@
 
 **English** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
-Pi Auto Router adds `router/auto`, a virtual model that uses a decision model to classify prompts and route them to chat models from any provider in Pi's catalog. It works with built-in providers, providers configured in `models.json`, and providers registered by other extensions.
+Pi Auto Router adds `router/auto`, a virtual model that chooses a chat model and Thinking Effort for each new user prompt. It supports built-in providers, providers configured in `models.json`, and providers registered by other extensions.
 
 ## User guide
 
 ### Install
 
-Requires Pi Coding Agent 1.8.0 or later with the virtual model and effective settings APIs. Once the package is published to npm:
+Requires Pi Coding Agent 1.8.0 or later. Once the package is published to npm:
 
 ```bash
 pi install npm:@ichi-h/pi-auto-router
@@ -16,68 +16,77 @@ pi install npm:@ichi-h/pi-auto-router
 
 ### Configure
 
-Add `autoRouter` to your Pi `settings.json`. Use `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR/settings.json` if set) for user settings, or `.pi/settings.json` in a trusted project. Pi merges project settings with user settings, including individual category entries. Restart Pi or run `/reload` after editing the file.
+Add `autoRouter` to `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR/settings.json` if set), or to `.pi/settings.json` in a trusted project. Pi merges objects, but a project-level `models` array **replaces** the user-level array rather than appending to it. Restart Pi or run `/reload` after editing settings.
 
 ```json
 {
   "autoRouter": {
     "classifier": { "provider": "typesafe", "model": "jev-latest" },
     "default": {
-      "provider": "anthropic",
-      "model": "claude-haiku-4-5",
-      "thinkingEffort": "low"
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "thinkingEffort": "medium",
+      "rule": "Choose for general-purpose work unless another model is clearly better suited."
     },
-    "categories": {
-      "code-review": {
-        "description": "Review a diff for bugs, regressions, and missing tests.",
+    "models": [
+      {
         "provider": "openai",
         "model": "gpt-6-luna",
-        "thinkingEffort": "auto"
+        "rule": "Choose for narrow, well-defined tasks with predictable outcomes."
+      },
+      {
+        "provider": "openai",
+        "model": "gpt-6.2-astra",
+        "rule": "Choose for difficult tasks that require deep reasoning or nuanced judgment."
       }
+    ],
+    "thinkingEffort": {
+      "high": "Use for difficult reasoning, conflicting evidence, or costly mistakes."
     }
   }
 }
 ```
 
-### Settings reference
-
-Paths are relative to `autoRouter`. Replace `[category]` with a category name of your choice, such as `code-review`.
-
-| Property                            | Type   | Required                        | Description                                                                                                                                                                                                                                                                                                                             |
-| ----------------------------------- | ------ | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                          | String | Yes, in each model reference    | The exact Pi provider ID. Set it together with `model` in `classifier`, `default`, and each category you configure.                                                                                                                                                                                                                     |
-| `model`                             | String | Yes, in each model reference    | The exact model ID within `provider`. Keep any `/` in the ID and do not prepend the provider ID. `default` and category routes must reference actual chat models, not virtual models.                                                                                                                                                   |
-| `thinkingEffort`                    | String | No                              | Set on `default` or `categories.[category]`, not on `classifier`. Fixed levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. The router passes fixed levels through unchanged; Pi may adjust unsupported levels at dispatch. Omit the setting, leave it blank, or set it to `auto` for automatic selection.               |
-| `classifier`                        | Object | No                              | References a Pi decision model of type `classifier`, not a chat model. Each decision receives up to 16,000 characters from the latest user message plus its own criteria. If omitted, no text is sent for classification and the router uses the fallback route. See **Use decision models** in Pi's model documentation for model IDs. |
-| `default`                           | Object | If no categories are configured | The fallback route when classification is skipped, fails, or does not select a configured category. Also used for direct calls, such as compaction summaries. If omitted, the first configured category supplies the fallback model.                                                                                                    |
-| `categories`                        | Object | If `default` is omitted         | Maps category names to routes. If `default` is omitted, configure at least one category. An empty or omitted `categories` object skips category classification only.                                                                                                                                                                    |
-| `categories.[category]`             | Object | No                              | A named route. Its `provider` and `model` select the destination; it can also specify `description` and `thinkingEffort`.                                                                                                                                                                                                               |
-| `categories.[category].description` | String | No                              | Tells the classifier when to select the category. Defaults to the category name.                                                                                                                                                                                                                                                        |
+| Setting          | Required | Description                                                                                                                                                                                                                                     |
+| ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `classifier`     | Yes      | The Pi classifier model used for routing decisions. Use the exact `provider` and `model` IDs. Keep any `/` in the model ID.                                                                                                                              |
+| `default`        | Yes      | Both a normal chat-model candidate and the fallback. Requires `provider`, `model`, and a fixed `thinkingEffort` the model supports. If `rule` is omitted, the built-in rule favors this model when no other candidate is clearly better suited. |
+| `models`         | No       | Chat models other than `default`. Each entry requires `provider`, `model`, and a non-empty `rule`. A provider/model pair must not appear twice. If this array is empty or omitted, only effort is decided.                                      |
+| `thinkingEffort` | No       | Criteria for individual effort levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. Omitted levels keep the built-in criteria. This is independent of `default.thinkingEffort`.                                               |
 
 ### Use the router
 
-Choose `router/auto` from `/model` or start Pi with `pi --model router/auto`. Use `pi --list-models` to find chat model IDs and set up provider authentication in Pi as usual. If the selected chat model is missing from the catalog or its credentials do not work, Pi reports an error instead of switching to another model.
+Choose `router/auto` from `/model` or start Pi with `pi --model router/auto`. Use `pi --list-models` to find chat model IDs, and configure authentication for the decision and chat providers in Pi.
 
-With automatic effort, the router first resolves the chat model, then asks the same decision model a separate question with only the destination model's supported levels. This uses two decision calls when both the category and effort need to be decided. The effort decision considers complexity, ambiguity, uncertainty, depth and breadth of reasoning, verification, and consequences of failure. It aims for the lowest effort that meets the required quality, regardless of task type or volume of work.
+- Each new user prompt sends up to 16,000 characters of user text and the selection criteria to `classifier`. The router asks independent questions about model fit and required effort in one call. Pi's standard rules adjust an effort level that the selected model does not support. A normal decision that selects `default` still uses the decided effort.
+- If the router cannot obtain a valid pair, for example because of a timeout, a malformed result, or an image-only prompt, it warns with the reason and destination and uses both the configured default model and its fixed effort. User cancellation stops the turn without falling back.
+- Tool continuations and retries keep the same turn's pair. Direct calls such as compaction summaries reuse the model and effort from the most recent successful response. If there is no such response yet, they use the configured default pair without warning or making another decision.
 
-The router reuses the destination on the same session branch while it still matches the settings, but reevaluates automatic effort for each new user prompt. A destination with only one supported level needs no effort decision. If the decision model is unavailable, returns no valid effort, or there is no user text, automatic mode defaults to `medium`, adjusted to the destination's supported levels. Direct calls such as compaction summaries use the fallback route without an effort decision. Tool continuations and retries keep the ongoing turn's model and effort.
+### Migrate older configurations
+
+1. Set both `provider` and `model` in `classifier`. If you already specify both, keep the existing configuration.
+2. Remove `categories`. Turn category descriptions into `models[].rule`, combining rules for categories that used the same model. Do not repeat `default` in `models`.
+3. Set `default` explicitly and choose a supported fixed `thinkingEffort`; an omitted value, `auto`, or a blank string is no longer accepted. Rename `fallback` to `default` if migrating from the draft configuration. To customize effort decisions instead of fixing them per category, override only the desired levels in `autoRouter.thinkingEffort`.
 
 ## Developer guide
 
 ### Try a local checkout
 
-From the repository root, run this command to try the extension without changing your package settings:
+Run from the repository root:
 
 ```bash
 pi --offline --no-extensions -e ./packages/pi-auto-router --list-models router/auto
+bun test packages/pi-auto-router
 ```
 
-### Package and publish
+### Compare decision strategies
 
-From the repository root:
+With the same decision model, rules, and human-labeled prompts, compare one call with two questions against sequential calls that restrict the second question to the selected model's supported levels. Record model accuracy and agreement, underestimation of effort (especially on hard prompts), unsupported-level adjustments, fallback rate, total input tokens, and decision latency (p50/p95). Measure per-turn decisions separately from conversation-wide cost against the older branch-sticky router, which did not reevaluate model choice every turn. See [TypeSafe's multiple-question example](https://docs.typesafe.ai/cookbooks/parallel_questions.md).
+
+### Package and publish
 
 ```bash
 npm pack ./packages/pi-auto-router
 ```
 
-The tarball needs no build step or workspace dependencies at runtime. To publish from an account authorized for the package scope, run `npm publish` inside `packages/pi-auto-router`.
+The tarball needs no build step or workspace dependencies at runtime. To publish from an authorized account, run `npm publish` inside `packages/pi-auto-router`.
