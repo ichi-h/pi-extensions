@@ -39,6 +39,7 @@ test.each(['error', 'length'] as const)(
       const initialSettings = {
         compaction: { enabled: true, reserveTokens: 512, keepRecentTokens: 1 },
         autoRouter: {
+          modelAutoMode: 'always',
           thinkingAuto: true,
           classifier: { provider: 'test-classifier', model: 'classifier' },
           default: {
@@ -219,7 +220,7 @@ test.each(['error', 'length'] as const)(
         });
         expect(thinkingNotices()).toEqual([
           expect.stringContaining(
-            'thinking-auto is on (settings.json). Thinking effort will be selected automatically',
+            'thinking-auto is on (settings.json). Thinking effort will be selected once',
           ),
         ]);
         // This SDK registers extension models after choosing the initial model.
@@ -228,6 +229,7 @@ test.each(['error', 'length'] as const)(
         await session.setModel(router);
         session.setThinkingLevel('low');
         await session.prompt('First prompt with long context. '.repeat(300));
+        await session.prompt('/thinking-auto off');
         await session.prompt('/thinking-auto on');
         await session.prompt('Second prompt');
         expect(
@@ -250,8 +252,9 @@ test.each(['error', 'length'] as const)(
         for (const call of summaries)
           expect(call).toEqual(['chat', 'sol', 'medium']);
         expect(trace.at(-1)).toEqual(['chat', 'astra', 'high']);
-        expect(thinkingNotices()).toContain(
-          '[pi-auto-router] thinking-auto is off. Thinking effort for this request: high.',
+        expect(notify).toHaveBeenCalledWith(
+          '[pi-auto-router] Thinking effort fixed at high.',
+          'info',
         );
         expect(
           sessionManager
@@ -259,11 +262,12 @@ test.each(['error', 'length'] as const)(
             .messages.some(({ role }) => role === 'custom'),
         ).toBe(false);
 
-        // On a fixed model, the queued user turn must not inherit the override.
+        // On a directly selected model, the queued user turn reuses the fixed level.
         const sol = modelRuntime.getModel('test-chat', 'sol');
         if (!sol) throw new Error('Physical model was not registered');
         await session.setModel(sol);
         session.setThinkingLevel('low');
+        await session.prompt('/thinking-auto off');
         await session.prompt('/thinking-auto on');
         trace.length = 0;
         queueFollowUp = () =>
@@ -273,15 +277,16 @@ test.each(['error', 'length'] as const)(
         expect(trace).toEqual([
           ['decide', 'first', 'thinkingEffort'],
           ['chat', 'sol', 'medium'],
-          ['chat', 'sol', 'low'],
+          ['chat', 'sol', 'medium'],
         ]);
         expect(session.thinkingLevel).toBe('low');
+        await session.prompt('/thinking-auto off');
         trace.length = 0;
         await session.prompt('Manual effort prompt');
         expect(trace).toEqual([['chat', 'sol', 'low']]);
 
-        // Losing the configured classifier must block virtual compaction and
-        // disable automatic effort without blocking an explicitly chosen chat model.
+        // Losing the configured classifier must block virtual compaction, but
+        // a directly selected chat model can still answer with manual effort.
         await session.prompt('/thinking-auto on');
         await session.setModel(router);
         modelRuntime.unregisterProvider('test-classifier');
@@ -298,17 +303,15 @@ test.each(['error', 'length'] as const)(
         await session.setModel(sol);
         notify.mockClear();
         await session.prompt('Classifier unavailable');
-        await session.prompt('Automatic effort stays off');
+        await session.prompt('Classifier still unavailable');
         expect(trace).toEqual([
           ['chat', 'sol', 'low'],
           ['chat', 'sol', 'low'],
         ]);
         expect(notify.mock.calls).toEqual([
           [expect.stringContaining('autoRouter.classifier'), 'warning'],
+          [expect.stringContaining('autoRouter.classifier'), 'warning'],
         ]);
-        expect(thinkingNotices().at(-1)).toBe(
-          '[pi-auto-router] thinking-auto is off.',
-        );
       } finally {
         session.dispose();
         await modelRuntime.settleCredentialWrites();

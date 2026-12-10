@@ -73,6 +73,15 @@ function setup({
   let definition: Virtual | undefined;
   const model = { provider: 'router', id: 'auto', api: 'pi-virtual' };
   let command: RegisteredCommand['handler'] | undefined;
+  let thinkingLevel: ModelThinkingLevel = 'medium';
+  let messageEnd:
+    | ((
+        event: { message: { role: 'user'; content: string } },
+        ctx: ExtensionContext,
+      ) => Promise<void>)
+    | undefined;
+  let turnEnd: (() => void) | undefined;
+  let settled: (() => void) | undefined;
   let start:
     | ((event: SessionStartEvent, ctx: ExtensionContext) => void)
     | undefined;
@@ -104,11 +113,20 @@ function setup({
       ...args:
         | ['session_start', NonNullable<typeof start>]
         | ['session_shutdown', NonNullable<typeof shutdown>]
+        | ['message_end', NonNullable<typeof messageEnd>]
+        | ['turn_end', NonNullable<typeof turnEnd>]
+        | ['agent_settled', NonNullable<typeof settled>]
     ) => {
       if (args[0] === 'session_start') start = args[1];
       if (args[0] === 'session_shutdown') shutdown = args[1];
+      if (args[0] === 'message_end') messageEnd = args[1];
+      if (args[0] === 'turn_end') turnEnd = args[1];
+      if (args[0] === 'agent_settled') settled = args[1];
     },
-    getThinkingLevel: () => 'medium',
+    getThinkingLevel: () => thinkingLevel,
+    setThinkingLevel: (level: ModelThinkingLevel) => {
+      thinkingLevel = level;
+    },
     registerEntryRenderer: () => {},
     registerCommand: (
       name: string,
@@ -162,11 +180,20 @@ function setup({
     },
   };
   register(pi as unknown as ExtensionAPI);
-  if (!definition || !command || !start || !shutdown)
+  if (
+    !definition ||
+    !command ||
+    !start ||
+    !shutdown ||
+    !messageEnd ||
+    !turnEnd ||
+    !settled
+  )
     throw new Error('extension not registered');
   const toggle = command;
   const startSession = start;
   const shutDownSession = shutdown;
+  const deliver = messageEnd;
   const { route } = definition;
   return {
     calls,
@@ -186,6 +213,17 @@ function setup({
         ctx as unknown as ExtensionContext,
       ),
     session,
+    deliverPhysical: async (content: string) => {
+      const physicalContext = { ...ctx, model: find(sol.provider, sol.model) };
+      await deliver(
+        { message: { role: 'user', content } },
+        physicalContext as unknown as ExtensionContext,
+      );
+      return thinkingLevel;
+    },
+    turnEnd,
+    settled,
+    manualLevel: () => thinkingLevel,
     find: (target: { provider: string; model: string }) =>
       find(target.provider, target.model) as ModelRouteRequest['model'],
     route: async (request: Partial<ModelRouteRequest> = {}) =>
@@ -240,6 +278,7 @@ test('asks only about the model, uses the real user prompt, and passes through t
 
 test('uses the default without a warning when no candidate clearly fits a new input', async () => {
   const { route, calls, session, notify } = setup({
+    config: { ...rules, modelAutoMode: 'always' },
     respondToClassifier: ({ state }) => ({
       answers:
         state.prompt === 'Translate this word'
@@ -286,19 +325,14 @@ test('only asks about effort with one model and merges custom criteria per level
   expect(notify.mock.calls).toEqual([
     [
       expect.stringContaining(
-        'thinking-auto is on. Thinking effort will be selected automatically',
+        'thinking-auto is on. Thinking effort will be selected once',
       ),
       'info',
     ],
-    [
-      expect.stringContaining(
-        'thinking-auto is off. Thinking effort for this request: high.',
-      ),
-      'info',
-    ],
+    [expect.stringContaining('Thinking effort fixed at high.'), 'info'],
   ]);
   expect(setStatus).not.toHaveBeenCalled();
-  expect((await route()).thinkingLevel).toBe('medium');
+  expect((await route()).thinkingLevel).toBe('high');
   expect(calls).toHaveLength(1);
   const questions = calls[0]?.context.questions;
   expect(Object.keys(questions ?? {})).toEqual(['thinkingEffort']);
@@ -307,11 +341,164 @@ test('only asks about effort with one model and merges custom criteria per level
     minimal: 'Very light reasoning: a direct answer or one obvious inference.',
   });
   await toggle();
-  expect((await route()).thinkingLevel).toBe('high');
-  expect(calls).toHaveLength(2);
+  expect((await route()).thinkingLevel).toBe('medium');
+  expect(calls).toHaveLength(1);
 });
 
-test('arms from settings only on session start and does not rearm after use or reload', async () => {
+test.each([
+  ['once', 'once', sol.provider, 'high', ['model', 'thinkingEffort']],
+  [
+    'once',
+    'always',
+    sol.provider,
+    'low',
+    ['model', 'thinkingEffort', 'thinkingEffort'],
+  ],
+  [
+    'always',
+    'once',
+    astra.provider,
+    'high',
+    ['model', 'thinkingEffort', 'model'],
+  ],
+  [
+    'always',
+    'always',
+    astra.provider,
+    'low',
+    ['model', 'thinkingEffort', 'model', 'thinkingEffort'],
+  ],
+] as const)(
+  'routes independently with modelAutoMode=%s and thinkingAutoMode=%s',
+  async (modelAutoMode, thinkingAutoMode, provider, thinkingLevel, questions) => {
+    const { calls, route, session, start } = setup({
+      config: { ...rules, modelAutoMode, thinkingAuto: true, thinkingAutoMode },
+      respondToClassifier: (context) => {
+        const second = context.state.prompt === 'Second prompt';
+        return {
+          answers: {
+            model: choice(second ? 'm1' : 'no_match'),
+            thinkingEffort: choice(second ? 'low' : 'high'),
+          },
+        };
+      },
+    });
+    start();
+    expect(await route()).toMatchObject({
+      model: { provider: sol.provider },
+      thinkingLevel: 'high',
+    });
+    session.projection = [
+      { role: 'user', content: 'Second prompt', timestamp: 1 },
+    ];
+    expect(await route()).toMatchObject({ model: { provider }, thinkingLevel });
+    expect(
+      calls.flatMap(({ context }) => Object.keys(context.questions)),
+    ).toEqual([...questions]);
+
+    start('reload');
+    expect(await route()).toMatchObject({
+      model: { provider: astra.provider },
+      thinkingLevel: 'low',
+    });
+  },
+);
+
+test('reuses fixed choices without a classifier and clears fixed effort when disabled', async () => {
+  const missingProviders: string[] = [];
+  let level = 'high';
+  const { calls, route, start, toggle } = setup({
+    config: { ...rules, modelAutoMode: 'once', thinkingAutoMode: 'once' },
+    missingProviders,
+    respondToClassifier: () => ({
+      answers: { model: choice('m1'), thinkingEffort: choice(level) },
+    }),
+  });
+  start();
+  await toggle('on');
+  expect((await route()).thinkingLevel).toBe('high');
+  missingProviders.push(classifier.provider);
+  expect(await route()).toMatchObject({
+    model: { provider: astra.provider },
+    thinkingLevel: 'high',
+  });
+  await toggle('off');
+  expect((await route()).thinkingLevel).toBe('medium');
+  expect(calls).toHaveLength(2);
+
+  missingProviders.length = 0;
+  level = 'low';
+  await toggle('on');
+  expect((await route()).thinkingLevel).toBe('low');
+  expect(calls).toHaveLength(3);
+});
+
+test.each([
+  ['once', 'high', 1],
+  ['always', 'low', 2],
+] as const)(
+  'applies thinkingAutoMode=%s on a directly selected model',
+  async (thinkingAutoMode, secondLevel, decisions) => {
+    const {
+      calls,
+      deliverPhysical,
+      manualLevel,
+      settled,
+      start,
+      toggle,
+      turnEnd,
+    } = setup({
+      config: { classifier, thinkingAuto: true, thinkingAutoMode },
+      respondToClassifier: (context) => ({
+        answers: {
+          thinkingEffort: choice(
+            context.state.prompt === 'First prompt' ? 'high' : 'low',
+          ),
+        },
+      }),
+    });
+    start();
+    expect(await deliverPhysical('First prompt')).toBe('high');
+    expect(await deliverPhysical('Another message in the same batch')).toBe(
+      'high',
+    );
+    turnEnd();
+    expect(await deliverPhysical('Queued follow-up')).toBe(secondLevel);
+    settled();
+    expect(manualLevel()).toBe('medium');
+    expect(calls).toHaveLength(decisions);
+    await toggle('off');
+    expect(await deliverPhysical('Manual prompt')).toBe('medium');
+    expect(calls).toHaveLength(decisions);
+  },
+);
+
+test('warns for invalid modes and uses the defaults', async () => {
+  const { calls, notify, route, start } = setup({
+    config: {
+      ...rules,
+      modelAutoMode: 'invalid',
+      thinkingAuto: true,
+      thinkingAutoMode: 'next',
+    },
+  });
+  start();
+  expect((await route()).thinkingLevel).toBe('high');
+  expect((await route()).thinkingLevel).toBe('high');
+  expect(
+    calls.flatMap(({ context }) => Object.keys(context.questions)),
+  ).toEqual(['model', 'thinkingEffort']);
+  expect(notify.mock.calls).toContainEqual([
+    expect.stringContaining('autoRouter.thinkingAutoMode'),
+    'warning',
+  ]);
+  expect(notify.mock.calls).toContainEqual([
+    expect.stringContaining('autoRouter.modelAutoMode'),
+    'warning',
+  ]);
+});
+
+test('uses once for both decisions by default and selects again after reload or a new session', async () => {
   const { route, calls, notify, start, toggle, setStatus } = setup({
     config: { ...rules, thinkingAuto: true },
   });
@@ -319,22 +506,29 @@ test('arms from settings only on session start and does not rearm after use or r
   expect(calls).toHaveLength(0);
   expect(notify).toHaveBeenCalledWith(
     expect.stringContaining(
-      'thinking-auto is on (settings.json). Thinking effort will be selected automatically for the next user request.',
+      'thinking-auto is on (settings.json). Thinking effort will be selected once and reused for later user requests.',
     ),
     'info',
   );
   await route({ reason: 'direct' });
   expect((await route()).thinkingLevel).toBe('high');
-  expect((await route()).thinkingLevel).toBe('medium');
+  expect((await route()).thinkingLevel).toBe('high');
   start('reload');
-  expect((await route()).thinkingLevel).toBe('medium');
+  expect((await route()).thinkingLevel).toBe('high');
   start('new');
   expect((await route()).thinkingLevel).toBe('high');
   await toggle('on');
   expect((await route()).thinkingLevel).toBe('high');
   expect(
-    calls.filter(({ context }) => context.questions.thinkingEffort),
-  ).toHaveLength(3);
+    calls.flatMap(({ context }) => Object.keys(context.questions)),
+  ).toEqual([
+    'model',
+    'thinkingEffort',
+    'model',
+    'thinkingEffort',
+    'model',
+    'thinkingEffort',
+  ]);
   expect(setStatus).not.toHaveBeenCalled();
 });
 
@@ -397,7 +591,7 @@ test('keeps automatic effort armed if its classifier request is cancelled', asyn
   await expect(route({ signal: controller.signal })).rejects.toBe(reason);
   expect(notify).toHaveBeenCalledTimes(1);
   expect((await route()).thinkingLevel).toBe('high');
-  expect((await route()).thinkingLevel).toBe('medium');
+  expect((await route()).thinkingLevel).toBe('high');
 });
 
 test.each(['model', 'thinkingEffort'] as const)(
@@ -441,16 +635,22 @@ test.each(['model', 'thinkingEffort'] as const)(
       notify.mock.calls.filter(([, type]) => type === 'warning'),
     ).toHaveLength(1);
     expect(notify).toHaveBeenLastCalledWith(
-      expect.stringContaining('thinking-auto is off.'),
+      expect.stringContaining(
+        `Thinking effort fixed at ${result.thinkingLevel}.`,
+      ),
       'info',
     );
-    expect((await route()).thinkingLevel).toBe('medium');
+    expect((await route()).thinkingLevel).toBe(result.thinkingLevel);
   },
 );
 
 test('invalid effort settings do not block model routing', async () => {
   const { calls, notify, route, toggle } = setup({
-    config: { ...rules, thinkingEffort: { extreme: 'unknown' } },
+    config: {
+      ...rules,
+      modelAutoMode: 'always',
+      thinkingEffort: { extreme: 'unknown' },
+    },
   });
   const manual = await route();
   expect(notify).not.toHaveBeenCalled();
@@ -559,9 +759,7 @@ test('uses off for non-reasoning models without requesting auto effort', async (
   expect((await route()).thinkingLevel).toBe('off');
   expect(calls).toHaveLength(1);
   expect(notify).toHaveBeenLastCalledWith(
-    expect.stringContaining(
-      'thinking-auto is off. Thinking effort for this request: off.',
-    ),
+    expect.stringContaining('Thinking effort fixed at off.'),
     'info',
   );
 });

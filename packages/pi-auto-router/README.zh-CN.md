@@ -15,15 +15,19 @@ pi install npm:@ichi-h/pi-auto-router
 将下面的 `autoRouter` 配置添加到 `~/.pi/agent/settings.json`（若设置了 `PI_CODING_AGENT_DIR`，则使用该目录下的 `settings.json`）或受信任项目的 `.pi/settings.json`。在 Pi 中配置各提供商的身份验证，然后重启 Pi。
 
 - **模型**：在 `/model` 中选择 `router/auto`，或用 `pi --model router/auto` 启动 Pi。
-- **思考级别**：在 Pi 空闲时运行 `/thinking-auto on`，仅为下一次请求自动选择思考级别。适用于 `router/auto` 或直接选中的聊天模型。用 `off` 取消，不带参数则切换状态。聊天区会显示开启状态和所选级别。
+- **思考级别**：在 Pi 空闲时运行 `/thinking-auto on`，即可以 `thinkingAutoMode` 指定的频率自动选择思考级别。适用于 `router/auto` 或直接选中的聊天模型。运行 `/thinking-auto off` 可恢复手动选择，并清除已固定的级别；不带参数则切换状态。若要在打开会话时启用，请将 `thinkingAuto` 设为 `true`。
 
 ## 配置
+
+以下示例使用默认判定频率。若要试用已安装版本尚未支持的配置，请参阅[开发](#开发)。
 
 ```json
 {
   "autoRouter": {
     "classifier": { "provider": "typesafe", "model": "jev-latest" },
+    "modelAutoMode": "once",
     "thinkingAuto": false,
+    "thinkingAutoMode": "once",
     "default": {
       "provider": "openai",
       "model": "gpt-5.4",
@@ -52,7 +56,9 @@ pi install npm:@ichi-h/pi-auto-router
 | 属性 | 必填 | 说明 |
 | --- | --- | --- |
 | `classifier` | 是 | 两项功能共用的[判定模型](https://pi.dev/docs/latest/models#use-decision-models)。可使用 Pi 支持的任何 Jev 兼容模型。固定使用聊天模型、只自动选择思考级别时，仅此项必填。 |
-| `thinkingAuto` | 否 | 在启动或打开会话后的第一次请求中自动选择思考级别。默认为 `false`。 |
+| `modelAutoMode` | 否 | `router/auto` 的判定频率：`once`（默认）复用第一次选择的模型；`always` 为每次用户请求选择模型。 |
+| `thinkingAuto` | 否 | 启动或打开会话时启用思考级别的自动选择。默认为 `false`；仍可随时用 `/thinking-auto on` 启用。 |
+| `thinkingAutoMode` | 否 | 启用自动选择后的判定频率：`once`（默认）在后续请求中复用第一次选择的级别；`always` 为每次用户请求选择级别。 |
 | `default` | 使用 `router/auto` 时必填 | `router/auto` 必需的默认聊天模型。在没有匹配项、模型判定失败或所选候选模型不可用时使用。 |
 | `default.thinkingEffort` | 否 | 思考级别判定失败时使用的默认级别。未设置时使用 Pi 中当前选定的思考级别。 |
 | `models` | 否 | 可选的聊天模型候选列表。用 `rule` 说明何时使用各模型。`provider` 和 `model` 的组合不得重复，也不能与 `default` 相同。项目配置中的数组会替换用户配置中的数组。用 `pi --list-models` 查看聊天模型 ID。 |
@@ -60,8 +66,9 @@ pi install npm:@ichi-h/pi-auto-router
 
 ## 行为
 
-- 只在作答模型支持的思考级别中选择。如果只支持一个级别，则不发送判定请求。
-- 判定使用判定标准和一条用户消息的文本（最多前 16,000 个字符），不发送图片或对话历史。没有文本时跳过判定，使用默认模型或备用思考级别。
+- `once` 会复用第一次确定的模型或级别，即使第一次使用的是默认值。启动或打开会话以及重新加载扩展时，会清除固定的选择。若固定的模型变得不可用，则在不可用期间使用 `default`。
+- 只在作答模型支持的思考级别中选择。如果只支持一个级别，则不发送判定请求。若后续模型不支持固定的级别，Pi 会为该模型调整级别，但不会更改固定值。
+- 判定使用判定标准和一条用户消息的文本（最多前 16,000 个字符），不发送图片或对话历史。需要判定但没有文本时，使用默认模型或备用思考级别。
 - 工具调用后继续执行和重试时不会重新判定。对于上下文压缩等直接调用，`router/auto` 会尽可能复用最近一次成功响应的模型和级别，否则使用 `default` 和 Pi 中当前选定的思考级别。
 
 ## 开发

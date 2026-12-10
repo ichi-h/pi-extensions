@@ -32,8 +32,13 @@ type Classifier = ModelTypeMap['classifier'];
 
 const PREFIX = '[pi-auto-router]';
 const AUTO_EFFORT_ENTRY = 'pi-auto-router:thinking-auto';
-const AUTO_EFFORT_NOTICE =
-  'Thinking effort will be selected automatically for the next user request.';
+const AUTO_EFFORT_NOTICE = {
+  once: 'Thinking effort will be selected once and reused for later user requests.',
+  always:
+    'Thinking effort will be selected automatically for each user request.',
+};
+type ThinkingAutoMode = keyof typeof AUTO_EFFORT_NOTICE;
+type ModelAutoMode = 'once' | 'always';
 const THINKING_LEVELS = [
   'off',
   'minimal',
@@ -270,6 +275,26 @@ function warn(ctx: ExtensionContext, message: string) {
   else console.warn(text);
 }
 
+function readMode<T extends string>(
+  ctx: ExtensionContext,
+  settings: unknown,
+  key: string,
+  modes: readonly T[],
+  fallback: T,
+): T {
+  const rules = isObject(settings) ? settings.autoRouter : undefined;
+  const value = isObject(rules) ? rules[key] : undefined;
+  const mode = modes.find((candidate) => candidate === value);
+  if (mode !== undefined) return mode;
+  if (value !== undefined) {
+    warn(
+      ctx,
+      `settings.json: autoRouter.${key} must be one of ${modes.join(', ')}; using ${fallback}`,
+    );
+  }
+  return fallback;
+}
+
 function useDefault(
   ctx: ExtensionContext,
   route: ModelRoute,
@@ -460,6 +485,9 @@ function recoverRoute(request: ModelRouteRequest, ctx: ExtensionContext) {
 
 export default function (pi: ExtensionAPI) {
   let autoEffort = false;
+  let effortMode: ThinkingAutoMode = 'once';
+  let fixedEffort: ModelThinkingLevel | undefined;
+  let fixedModel: ModelRef | undefined;
   let physicalOverride:
     | { manual: ModelThinkingLevel; applied: ModelThinkingLevel; used: boolean }
     | undefined;
@@ -492,6 +520,7 @@ export default function (pi: ExtensionAPI) {
   ) {
     if (autoEffort === enabled) return;
     autoEffort = enabled;
+    if (!enabled) fixedEffort = undefined;
     if (!ctx.hasUI) return;
     const message = `${PREFIX} thinking-auto is ${enabled ? 'on' : 'off'}${detail}`;
     // Transcript entries survive redraws in Pi without entering the model context.
@@ -500,8 +529,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerCommand('thinking-auto', {
-    description:
-      'Toggle automatic thinking effort for the next user request (on/off)',
+    description: 'Toggle automatic thinking effort (on/off)',
     async handler(args, ctx) {
       const value = args.trim().toLowerCase();
       if (value && value !== 'on' && value !== 'off') {
@@ -532,22 +560,33 @@ export default function (pi: ExtensionAPI) {
         );
         return;
       }
-      setAutoEffort(ctx, true, `. ${AUTO_EFFORT_NOTICE}`);
+      setAutoEffort(ctx, true, `. ${AUTO_EFFORT_NOTICE[effortMode]}`);
     },
   });
 
-  pi.on('session_start', (event, ctx) => {
+  pi.on('session_start', (_event, ctx) => {
     autoEffort = false;
+    fixedEffort = undefined;
+    fixedModel = undefined;
     physicalOverride = undefined;
-    // Reloading extensions in the same session must not rearm a consumed setting.
-    if (event.reason === 'reload') return;
     const settings: unknown = pi.getSettings();
+    effortMode = readMode(
+      ctx,
+      settings,
+      'thinkingAutoMode',
+      ['once', 'always'],
+      'once',
+    );
     const initial =
       isObject(settings) && isObject(settings.autoRouter)
         ? settings.autoRouter.thinkingAuto
         : undefined;
     if (initial === true)
-      setAutoEffort(ctx, true, ` (settings.json). ${AUTO_EFFORT_NOTICE}`);
+      setAutoEffort(
+        ctx,
+        true,
+        ` (settings.json). ${AUTO_EFFORT_NOTICE[effortMode]}`,
+      );
     else if (initial !== undefined && initial !== false)
       warn(ctx, 'settings.json: autoRouter.thinkingAuto must be a boolean');
   });
@@ -570,8 +609,11 @@ export default function (pi: ExtensionAPI) {
       resetAutoResult();
   });
 
-  function consumeAutoEffort(ctx: ExtensionContext, level: ModelThinkingLevel) {
-    setAutoEffort(ctx, false, `. Thinking effort for this request: ${level}.`);
+  function recordAutoEffort(ctx: ExtensionContext, level: ModelThinkingLevel) {
+    if (effortMode !== 'once' || fixedEffort !== undefined) return;
+    fixedEffort = level;
+    if (ctx.hasUI)
+      ctx.ui.notify(`${PREFIX} Thinking effort fixed at ${level}.`, 'info');
   }
 
   // A delivered user message precedes request preparation, including queued input.
@@ -581,41 +623,46 @@ export default function (pi: ExtensionAPI) {
       return;
     // Pi can deliver several messages before one request; keep the override for that batch.
     if (physicalOverride?.used) restoreManualEffort();
-    if (!autoEffort) return;
+    if (!autoEffort || physicalOverride) return;
     const manual = pi.getThinkingLevel();
     const signal = ctx.signal;
     const settings = pi.getSettings();
-    let classifier: Classifier;
-    try {
-      classifier = await requireClassifier(ctx, settings, signal);
-    } catch (error) {
-      if (signal?.aborted) return;
-      warn(
-        ctx,
-        error instanceof Error ? error.message : 'Invalid classifier settings',
-      );
-      setAutoEffort(ctx, false);
-      return;
+    let thinkingLevel: ModelThinkingLevel;
+    if (fixedEffort !== undefined) {
+      thinkingLevel = clampThinkingLevel(model, fixedEffort);
+    } else {
+      let classifier: Classifier;
+      try {
+        classifier = await requireClassifier(ctx, settings, signal);
+      } catch (error) {
+        if (signal?.aborted) return;
+        warn(
+          ctx,
+          error instanceof Error
+            ? error.message
+            : 'Invalid classifier settings',
+        );
+        return;
+      }
+      try {
+        thinkingLevel = await decideEffort(
+          ctx,
+          settings,
+          classifier,
+          { model, thinkingLevel: manual },
+          userText(event.message.content).slice(0, 16_000),
+          signal,
+        );
+      } catch (error) {
+        if (signal?.aborted) return;
+        throw error;
+      }
     }
-    const thinkingLevel = await decideEffort(
-      ctx,
-      settings,
-      classifier,
-      { model, thinkingLevel: manual },
-      userText(event.message.content).slice(0, 16_000),
-      signal,
-    ).catch((error: unknown) => {
-      if (!signal?.aborted) throw error;
-      return undefined;
-    });
-    if (thinkingLevel === undefined) return;
-    if (ctx.model !== model || pi.getThinkingLevel() !== manual) {
-      setAutoEffort(ctx, false, '. The automatic effort was not applied.');
-      return;
-    }
+    if (signal?.aborted) return;
+    if (ctx.model !== model || pi.getThinkingLevel() !== manual) return;
     physicalOverride = { manual, applied: thinkingLevel, used: false };
     pi.setThinkingLevel(thinkingLevel);
-    consumeAutoEffort(ctx, thinkingLevel);
+    recordAutoEffort(ctx, thinkingLevel);
   });
 
   pi.registerVirtualModel({
@@ -626,31 +673,82 @@ export default function (pi: ExtensionAPI) {
     async route(request: ModelRouteRequest, ctx) {
       request.signal?.throwIfAborted();
       const settings = pi.getSettings();
-      const classifier = await requireClassifier(ctx, settings, request.signal);
       if (request.reason === 'user') {
-        const rules = loadModelRules(settings);
-        const prompt = lastUserText(ctx).slice(0, 16_000);
-        const route = await decideModel(
-          ctx,
-          rules,
-          classifier,
-          requireDefaultRoute(ctx, rules.default, request.thinkingLevel),
-          prompt,
-          request,
-        );
-        if (!autoEffort) return route;
-        const thinkingLevel = await decideEffort(
+        const modelMode = readMode<ModelAutoMode>(
           ctx,
           settings,
-          classifier,
-          route,
-          prompt,
-          request.signal,
+          'modelAutoMode',
+          ['once', 'always'],
+          'once',
         );
-        consumeAutoEffort(ctx, thinkingLevel);
-        return { ...route, thinkingLevel };
+        if (modelMode === 'always') fixedModel = undefined;
+        const rules = loadModelRules(settings);
+        const prompt = lastUserText(ctx).slice(0, 16_000);
+        let classifier: Classifier | undefined;
+        const getClassifier = async () =>
+          (classifier ??= await requireClassifier(
+            ctx,
+            settings,
+            request.signal,
+          ));
+        let route: ModelRoute;
+        if (fixedModel) {
+          const model = findPhysicalModel(ctx, fixedModel);
+          route =
+            model && ctx.modelRegistry.hasConfiguredAuth(model)
+              ? {
+                  model,
+                  thinkingLevel: clampThinkingLevel(
+                    model,
+                    request.thinkingLevel,
+                  ),
+                }
+              : useDefault(
+                  ctx,
+                  requireDefaultRoute(
+                    ctx,
+                    rules.default,
+                    request.thinkingLevel,
+                  ),
+                  `Fixed model ${modelName(fixedModel)} is unavailable`,
+                );
+        } else {
+          route = await decideModel(
+            ctx,
+            rules,
+            await getClassifier(),
+            requireDefaultRoute(ctx, rules.default, request.thinkingLevel),
+            prompt,
+            request,
+          );
+        }
+        if (autoEffort) {
+          const thinkingLevel =
+            fixedEffort !== undefined
+              ? clampThinkingLevel(route.model, fixedEffort)
+              : await decideEffort(
+                  ctx,
+                  settings,
+                  await getClassifier(),
+                  route,
+                  prompt,
+                  request.signal,
+                );
+          request.signal?.throwIfAborted();
+          recordAutoEffort(ctx, thinkingLevel);
+          route = { ...route, thinkingLevel };
+        }
+        request.signal?.throwIfAborted();
+        if (modelMode === 'once' && !fixedModel) {
+          fixedModel = {
+            provider: route.model.provider,
+            model: route.model.id,
+          };
+        }
+        return route;
       }
 
+      await requireClassifier(ctx, settings, request.signal);
       const pair = recoverRoute(request, ctx);
       if (pair) {
         const model = findPhysicalModel(ctx, pair.ref);

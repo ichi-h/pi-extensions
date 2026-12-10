@@ -15,15 +15,19 @@ pi install npm:@ichi-h/pi-auto-router
 Add the `autoRouter` settings below to `~/.pi/agent/settings.json` (or `settings.json` in `$PI_CODING_AGENT_DIR`) or a trusted project's `.pi/settings.json`. Configure provider authentication in Pi, then restart Pi.
 
 - **Model:** Select `router/auto` in `/model`, or start Pi with `pi --model router/auto`.
-- **Thinking effort:** While Pi is idle, run `/thinking-auto on` to select the level for the next user request only. This works with `router/auto` or a directly selected chat model. Use `off` to cancel or omit the argument to toggle. The chat transcript shows when it's on and what level was used.
+- **Thinking effort:** While Pi is idle, run `/thinking-auto on` to enable automatic effort at the frequency set by `thinkingAutoMode`. This works with `router/auto` or a directly selected chat model. Use `/thinking-auto off` to return to manual effort and clear any fixed level, or omit the argument to toggle. Set `thinkingAuto` to `true` to enable it when opening a session.
 
 ## Settings
+
+The example shows the default frequencies. To try settings not yet in your installed version, see [Development](#development).
 
 ```json
 {
   "autoRouter": {
     "classifier": { "provider": "typesafe", "model": "jev-latest" },
+    "modelAutoMode": "once",
     "thinkingAuto": false,
+    "thinkingAutoMode": "once",
     "default": {
       "provider": "openai",
       "model": "gpt-5.4",
@@ -52,7 +56,9 @@ Add the `autoRouter` settings below to `~/.pi/agent/settings.json` (or `settings
 | Property | Required | Description |
 | --- | --- | --- |
 | `classifier` | Yes | Any Jev-compatible [decision model](https://pi.dev/docs/latest/models#use-decision-models) available in Pi, shared by both features. The only required setting for automatic effort with a fixed chat model. |
-| `thinkingAuto` | No | Automatically choose effort for the first request when starting or opening a session. Defaults to `false`. |
+| `modelAutoMode` | No | Frequency for `router/auto`: `once` (default) reuses the model chosen for the first request; `always` chooses a model for each user request. |
+| `thinkingAuto` | No | Enable automatic effort when starting or opening a session. Defaults to `false`; `/thinking-auto on` can still enable it on demand. |
+| `thinkingAutoMode` | No | Frequency while automatic effort is enabled: `once` (default) reuses the first level for later requests; `always` chooses a level for each user request. |
 | `default` | For `router/auto` | Default chat model, required for `router/auto`. Used if no candidate matches, the routing decision fails, or the selected candidate is unavailable. |
 | `default.thinkingEffort` | No | Default level if the effort decision fails. If unset, uses the thinking level currently selected in Pi. |
 | `models` | No | Optional chat model candidates. Each `rule` says when to use its model. `provider`/`model` pairs must be unique, including `default`. The project array replaces the user array. Find chat model IDs with `pi --list-models`. |
@@ -60,8 +66,9 @@ Add the `autoRouter` settings below to `~/.pi/agent/settings.json` (or `settings
 
 ## Behavior
 
-- Effort is selected from the responding model's supported levels. If it supports only one level, no effort decision is sent.
-- Decisions use the criteria and up to 16,000 characters from one user message, not images or conversation history. If there's no text, the extension skips the decision and uses the fallback.
+- With `once`, the first resolved model or effort is reused even if it was the fallback. Fixed choices are cleared when you start or open a session or reload extensions. If the fixed model becomes unavailable, the router uses `default` while it is unavailable.
+- Effort is selected from the responding model's supported levels. If it supports only one level, no effort decision is sent. If a fixed level is unsupported by a later model, Pi adjusts it for that model without changing the fixed level.
+- Decisions use the criteria and up to 16,000 characters from one user message, not images or conversation history. If a decision is needed but there's no text, the extension uses the fallback instead.
 - Tool continuations and retries do not trigger new decisions. For compaction and other direct calls, `router/auto` reuses the last successful model and level when possible; otherwise it uses `default` and the thinking level currently selected in Pi.
 
 ## Development
