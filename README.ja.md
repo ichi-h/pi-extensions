@@ -17,7 +17,7 @@ bun test
 
 ## パッケージ
 
-- [`@ichi-h/pi-auto-router`](packages/pi-auto-router/README.ja.md)：`settings.json` のルールに従って、Pi のカタログにある任意のプロバイダーのモデルにプロンプトを振り分けます。
+- [`@ichi-h/pi-auto-router`](packages/pi-auto-router/README.ja.md)：`settings.json` のルールに従ってチャットモデルを選びます。思考レベルの自動選択は別に有効化できます。
 
 ## ライセンス
 

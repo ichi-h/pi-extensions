@@ -17,7 +17,7 @@ bun test
 
 ## 软件包
 
-- [`@ichi-h/pi-auto-router`](packages/pi-auto-router/README.zh-CN.md)：根据 `settings.json` 中的规则，将提示词路由到 Pi 模型目录中任意提供商的模型。
+- [`@ichi-h/pi-auto-router`](packages/pi-auto-router/README.zh-CN.md)：根据 `settings.json` 中的规则选择聊天模型。自动选择思考级别可单独开启。
 
 ## 许可证
 

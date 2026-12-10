@@ -2,21 +2,29 @@
 
 **English** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
-Pi Auto Router adds `router/auto`, a virtual model that chooses a chat model for each new user prompt. Automatic Thinking Effort is a separate, opt-in feature that works with `router/auto` or a directly selected physical model. The extension supports built-in providers, providers configured in `models.json`, and providers registered by other extensions.
+## What it does
 
-## User guide
+Pi Auto Router is a Pi extension that makes two automatic choices based on your input:
 
-### Install
+- **Automatic model selection:** Picks which chat model answers.
+- **Automatic thinking effort:** Picks the thinking level for the model that answers.
 
-Requires Pi Coding Agent 1.8.0 or later. Once the package is published to npm:
+You can use either feature on its own or turn on both.
 
-```bash
-pi install npm:@ichi-h/pi-auto-router
-```
+## How to use it
 
-### Configure
+1. **Install the extension.** You need Pi Coding Agent 1.8.0 or later. This guide covers version 0.2.0 of the package. Once 0.2.0 or later is available on npm, install it with the command below. See “For developers” to try it from a checkout.
 
-To use model routing or automatic Thinking Effort, add `autoRouter` to `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR/settings.json` if set), or to `.pi/settings.json` in a trusted project. Pi merges objects, but a project-level `models` array **replaces** the user-level array rather than appending to it. Restart Pi or run `/reload` after editing settings.
+   ```bash
+   pi install npm:@ichi-h/pi-auto-router
+   ```
+
+2. **Add the settings.** Add the example below to `~/.pi/agent/settings.json` (or `settings.json` in `$PI_CODING_AGENT_DIR`, if set), or to `.pi/settings.json` in a trusted project. Configure authentication for each provider in Pi, then restart Pi or run `/reload`.
+3. **Turn on the feature you want.**
+   - To select the model automatically, choose `router/auto` from `/model` or start Pi with `pi --model router/auto`.
+   - To select thinking effort automatically, run `/thinking-auto on` while Pi is idle. This works with `router/auto` or a directly selected chat model. Use `/thinking-auto off` to turn it off, or `/thinking-auto` to toggle it.
+
+## Settings example
 
 ```json
 {
@@ -24,78 +32,56 @@ To use model routing or automatic Thinking Effort, add `autoRouter` to `~/.pi/ag
     "classifier": { "provider": "typesafe", "model": "jev-latest" },
     "default": {
       "provider": "openai",
-      "model": "gpt-6.2-sol",
+      "model": "gpt-5.4",
       "thinkingEffort": "medium"
     },
     "models": [
       {
         "provider": "openai",
-        "model": "gpt-6-luna",
-        "rule": "Choose for narrow, well-defined tasks with predictable outcomes."
-      },
-      {
-        "provider": "openai",
-        "model": "gpt-6.2-astra",
-        "rule": "Choose for difficult tasks that require deep reasoning or nuanced judgment."
+        "model": "gpt-5.4-mini",
+        "rule": "Use for narrow tasks that need little judgment, such as summarizing a short text or revising wording."
       }
     ],
     "thinkingEffort": {
-      "high": "Use for difficult reasoning, conflicting evidence, or costly mistakes."
+      "high": "Use when investigating a bug with an unclear cause or testing several hypotheses."
     }
   }
 }
 ```
 
-| Setting          | Required               | Description                                                                                                                                                                                                                                                                                 |
-| ---------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `classifier`     | Yes                    | Shared by model and effort classification. There is no default. Specify the exact `provider` and `model` IDs of a decision model available in Pi, keeping any `/` in the model ID.                                                                                                          |
-| `default`        | Only for `router/auto` | The fallback chat model when no candidate clearly fits or model classification fails. Specify its `provider` and `model`. The selection criteria are fixed; `rule` is not supported. Optional `thinkingEffort` is used only if automatic effort is enabled and effort classification fails. |
-| `models`         | No                     | Chat models other than `default`. Each entry requires `provider`, `model`, and a non-empty `rule`. A provider/model pair must not appear twice. If empty or omitted, the router uses `default` without calling the model classifier.                                                        |
-| `thinkingEffort` | No                     | Criteria for individual effort levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. Omitted levels keep the built-in criteria. This is independent of `default.thinkingEffort`.                                                                                           |
+- **`classifier`**: The [decision model](https://pi.dev/docs/latest/models#use-decision-models) used by both features. An ordinary chat model cannot take its place. The example uses `typesafe/jev-latest`, which needs `TYPESAFE_API_KEY`.
+- **`default`**: The default chat model, required for `router/auto`. If you only want automatic thinking effort on a fixed chat model, `classifier` is the only required setting.
+- **`models`**: The optional routing candidates. Write a `rule` for when to use each one. Each `provider` and `model` pair must be unique, including `default`. The project's `autoRouter.models` array replaces the array in user settings.
+- **`thinkingEffort`**: Overrides the criteria for individual thinking levels. The keys are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. Levels you omit keep their built-in criteria.
+- **`default.thinkingEffort`**: The level to use if the effort decision fails. If omitted, the extension uses Pi's manual level.
 
-### Use the router
+Enter the exact `provider` and `model` IDs registered in Pi. Use `pi --list-models` to find chat model IDs.
 
-Choose `router/auto` from `/model` or start Pi with `pi --model router/auto`. Use `pi --list-models` to find chat model IDs, and configure authentication for the decision and chat providers in Pi.
+## How it works
 
-`router/auto` returns an error if `classifier` is missing, invalid, or unavailable in Pi. A valid classifier is required even when `models` is empty.
+### Automatic model selection
 
-The classifier picks the best candidate whose `models[].rule` clearly fits the task. If no candidate clearly fits, the router uses `default` without a warning. If a classification request to a configured, available classifier fails, the router warns and uses `default`.
+For each new input, the decision model picks the best candidate whose `rule` clearly fits. If there are no candidates or none fits, the router uses `default`. If the model decision fails or the chosen candidate cannot be used, the router warns and uses `default`. If `classifier` or `default` itself cannot be used because of configuration or authentication, routing fails.
 
-By default, the router selects only the chat model. It passes through the Thinking Effort selected in Pi, clamped to a level supported by the physical target. Effort is handled independently of model classification.
+### Automatic thinking effort
 
-### Enable automatic Thinking Effort
+Automatic effort is off by default and resets to off in a new session or after `/reload`. When off, the extension uses Pi's manual level, adjusted to a level the responding model supports.
 
-While Pi is idle, run `/thinking-auto on` or `/thinking-auto off`, or run `/thinking-auto` with no argument to toggle. This works with `router/auto` and with a directly selected physical model, but not with other virtual models. A valid `autoRouter.classifier` is required to enable automatic effort, even for a directly selected physical model. You can still use that model with manual effort. Automatic effort starts off each time the session or extension starts.
+With `router/auto`, the extension picks the chat model first, then makes a separate decision among the levels that model supports. If there is only one supported level, it skips the effort decision. The fallback level is also adjusted to the responding model's supported levels.
 
-The extension adds a footer status: `thinking: auto` when enabled, `thinking: auto (classifying…)` while determining effort, and, for example, `thinking: auto → low` once a level is chosen. Turning it off removes only this extra status; Pi's standard footer remains. For a directly selected physical model, the automatic level applies during the run; Pi returns to the manual level when the run settles.
+The footer shows the selected level. With a directly selected chat model, the automatic level applies only during the run. If the decision model itself becomes unavailable, automatic effort turns off and the chat model continues at the manual level.
 
-- With `router/auto` and automatic effort enabled, model and effort classification run as separate sequential calls when both are needed: model first, then effort. Only levels supported by the resulting model are offered as effort candidates. If it supports only `off`, no effort classifier call is needed.
-- If effort classification fails, use `default.thinkingEffort` if set, or Pi's manual effort otherwise. Either fallback is clamped to the target model. A model classification failure does not trigger the effort fallback. User cancellation stops the turn without falling back.
-- Each classification call receives its criteria and at most 16,000 characters from one delivered user message, including steering and follow-ups. `router/auto` classifies only the latest message; with a directly selected physical model, Pi's message hook classifies each message in a delivered batch and the last result applies. Images and conversation history are not sent. Tool continuations and retries do not reclassify.
-- Direct `router/auto` calls, such as compaction summaries, reuse the model and effort from the most recent successful response when possible. Otherwise they use the default model with Pi's manual effort clamped to it, without classifying again.
+### What the classifier receives
 
-### Migrate older configurations
+Each decision sends the criteria and the text of one user message (up to the first 16,000 characters). `router/auto` uses the latest user message. Neither feature sends images or conversation history to the classifier.
 
-1. Explicitly set `classifier` to the decision model you want to use. If you already have a valid setting, keep it.
-2. Remove `categories`. Turn category descriptions into `models[].rule`, combining rules for categories that used the same model. Do not repeat `default` in `models`.
-3. Set `default` for `router/auto`. Rename `fallback` to `default` if migrating from the draft configuration, and remove `default.rule` if present. Remove `default.thinkingEffort` unless you want a fixed fallback specifically for failed effort classification. If it is `auto` or blank, remove it or replace it with a valid level.
-4. Run `/thinking-auto on` to opt back into automatic effort each session. To customize effort decisions, override only the desired levels in `autoRouter.thinkingEffort`.
+Steering and follow-up messages can trigger decisions, but tool continuations and retries do not. For direct calls such as compaction summaries, `router/auto` reuses the model and effort of the latest successful response when possible. Otherwise it uses `default` with the manual level.
 
-## Developer guide
+## For developers
 
-### Try a local checkout
-
-Run from the repository root:
+Run `pi -e ./packages/pi-auto-router` from the repository root to try the extension from a checkout, even before publication. Run the tests and check that `router/auto` is registered from the same directory:
 
 ```bash
-pi --offline --no-extensions -e ./packages/pi-auto-router --list-models router/auto
 bun test packages/pi-auto-router
+pi --offline --no-extensions -e ./packages/pi-auto-router --list-models router/auto
 ```
-
-### Package and publish
-
-```bash
-npm pack ./packages/pi-auto-router
-```
-
-The tarball needs no build step or workspace dependencies at runtime. To publish from an authorized account, run `npm publish` inside `packages/pi-auto-router`.

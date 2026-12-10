@@ -17,7 +17,7 @@ The optional `nix develop` shell provides the development tools. Install [Pi](ht
 
 ## Packages
 
-- [`@ichi-h/pi-auto-router`](packages/pi-auto-router): Routes prompts to models from any provider in Pi's catalog using rules in `settings.json`.
+- [`@ichi-h/pi-auto-router`](packages/pi-auto-router/README.md): Routes prompts to chat models using rules in `settings.json`. Automatic thinking effort can be enabled separately.
 
 ## License
 
