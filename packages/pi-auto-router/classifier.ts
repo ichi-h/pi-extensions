@@ -1,4 +1,4 @@
-import type { ClassifierResult } from '@earendil-works/pi-ai';
+import type { ClassifierResult, ModelTypeMap } from '@earendil-works/pi-ai';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
 type QuestionName = 'model' | 'thinkingEffort';
@@ -49,15 +49,13 @@ function decisionError(message: string | undefined): string {
 /** Translates router decisions into Pi's model-registry request format. */
 export async function classifyPrompt(
   registry: ExtensionContext['modelRegistry'],
-  { provider, model }: { provider: string; model: string },
+  classifier: ModelTypeMap['classifier'],
   prompt: string,
   questions: RoutingQuestions,
   signal: AbortSignal | undefined,
 ): Promise<RoutingClassification> {
   signal?.throwIfAborted();
-  const name = `Classifier ${provider}/${model}`;
-  const classifier = registry.findOfType('classifier', provider, model);
-  if (!classifier) return { ok: false, reason: `${name} was not found` };
+  const name = `Classifier ${classifier.provider}/${classifier.id}`;
 
   const fail = (reason: string): RoutingClassification => ({
     ok: false,

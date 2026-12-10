@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,6 +62,8 @@ test.each(['error', 'length'] as const)(
         refreshOnCreate: false,
       });
       let astraAttempts = 0;
+      let queueFollowUp: (() => Promise<void>) | undefined;
+      let followUpError: unknown;
       const streamSimple: NonNullable<ProviderConfig['streamSimple']> = (
         model,
         _context,
@@ -84,11 +86,26 @@ test.each(['error', 'length'] as const)(
           timestamp: Date.now(),
         };
         const stream = createAssistantMessageEventStream();
-        if (stopReason === 'error')
-          stream.push({ type: 'error', reason: 'error', error: response });
-        else
-          stream.push({ type: 'done', reason: stopReason, message: response });
-        stream.end();
+        const finish = () => {
+          if (stopReason === 'error')
+            stream.push({ type: 'error', reason: 'error', error: response });
+          else
+            stream.push({
+              type: 'done',
+              reason: stopReason,
+              message: response,
+            });
+          stream.end();
+        };
+        if (queueFollowUp) {
+          const queue = queueFollowUp;
+          queueFollowUp = undefined;
+          void queue()
+            .catch((error: unknown) => {
+              followUpError = error;
+            })
+            .finally(finish);
+        } else finish();
         return stream;
       };
       const resourceLoader = new DefaultResourceLoader({
@@ -140,7 +157,10 @@ test.each(['error', 'length'] as const)(
               classifiers: {
                 'typesafe-system-one': {
                   classify: async (model, context) => {
-                    const second = context.state.prompt === 'Second prompt';
+                    const second = [
+                      'Second prompt',
+                      'Queued follow-up',
+                    ].includes(String(context.state.prompt));
                     trace.push([
                       'decide',
                       second ? 'second' : 'first',
@@ -153,8 +173,12 @@ test.each(['error', 'length'] as const)(
                       timestamp: Date.now(),
                       stopReason: 'stop',
                       answers: {
-                        model: choice(second ? 'm1' : 'm0'),
-                        thinkingEffort: choice(second ? 'high' : 'medium'),
+                        ...(context.questions.model && {
+                          model: choice(second ? 'm1' : 'no_match'),
+                        }),
+                        ...(context.questions.thinkingEffort && {
+                          thinkingEffort: choice(second ? 'high' : 'medium'),
+                        }),
                       },
                     };
                   },
@@ -181,6 +205,8 @@ test.each(['error', 'length'] as const)(
         const router = modelRuntime.getModel('router', 'auto');
         if (!router) throw new Error('Virtual model was not registered');
         await session.setModel(router);
+        session.setThinkingLevel('low');
+        await session.prompt('/thinking-auto on');
         await session.prompt('First prompt with long context. '.repeat(300));
         await session.prompt('Second prompt');
         expect(
@@ -188,18 +214,75 @@ test.each(['error', 'length'] as const)(
             .getBranch()
             .filter((entry) => entry.type === 'compaction'),
         ).toHaveLength(1);
-        expect(trace.slice(0, 4)).toEqual([
-          ['decide', 'first', 'model', 'thinkingEffort'],
+        expect(trace.slice(0, 6)).toEqual([
+          ['decide', 'first', 'model'],
+          ['decide', 'first', 'thinkingEffort'],
           ['chat', 'sol', 'medium'],
-          ['decide', 'second', 'model', 'thinkingEffort'],
+          ['decide', 'second', 'model'],
+          ['decide', 'second', 'thinkingEffort'],
           ['chat', 'astra', 'high'],
         ]);
+        expect(session.thinkingLevel).toBe('low');
         // Pi may issue separate summaries for history and the current turn prefix.
-        const summaries = trace.slice(4, -1);
+        const summaries = trace.slice(6, -1);
         expect(summaries.length).toBeGreaterThan(0);
         for (const call of summaries)
           expect(call).toEqual(['chat', 'sol', 'medium']);
         expect(trace.at(-1)).toEqual(['chat', 'astra', 'high']);
+
+        // Switch to a fixed model without switching off auto effort.
+        const sol = modelRuntime.getModel('test-chat', 'sol');
+        if (!sol) throw new Error('Physical model was not registered');
+        await session.setModel(sol);
+        session.setThinkingLevel('low');
+        trace.length = 0;
+        queueFollowUp = () =>
+          session.prompt('Queued follow-up', { streamingBehavior: 'followUp' });
+        await session.prompt('Fixed model prompt');
+        expect(followUpError).toBeUndefined();
+        expect(trace).toEqual([
+          ['decide', 'first', 'thinkingEffort'],
+          ['chat', 'sol', 'medium'],
+          ['decide', 'second', 'thinkingEffort'],
+          ['chat', 'sol', 'high'],
+        ]);
+        expect(session.thinkingLevel).toBe('low');
+        await session.prompt('/thinking-auto off');
+        trace.length = 0;
+        await session.prompt('Manual effort prompt');
+        expect(trace).toEqual([['chat', 'sol', 'low']]);
+
+        // Losing the configured classifier must block virtual compaction and
+        // disable automatic effort without blocking an explicitly chosen chat model.
+        await session.prompt('/thinking-auto on');
+        await session.setModel(router);
+        modelRuntime.unregisterProvider('test-classifier');
+        trace.length = 0;
+        await expect(session.compact()).rejects.toThrow(
+          'autoRouter.classifier',
+        );
+        expect(trace).toEqual([]);
+        expect(
+          sessionManager
+            .getBranch()
+            .filter((entry) => entry.type === 'compaction'),
+        ).toHaveLength(1);
+        await session.setModel(sol);
+        const warn = spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+          await session.prompt('Classifier unavailable');
+          await session.prompt('Automatic effort stays off');
+          expect(trace).toEqual([
+            ['chat', 'sol', 'low'],
+            ['chat', 'sol', 'low'],
+          ]);
+          expect(warn).toHaveBeenCalledTimes(1);
+          expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining('autoRouter.classifier'),
+          );
+        } finally {
+          warn.mockRestore();
+        }
       } finally {
         session.dispose();
         await modelRuntime.settleCredentialWrites();

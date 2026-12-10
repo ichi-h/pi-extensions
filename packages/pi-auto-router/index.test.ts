@@ -10,8 +10,10 @@ import type {
 } from '@earendil-works/pi-ai';
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
   ModelRouteRequest,
+  RegisteredCommand,
   SessionManager,
 } from '@earendil-works/pi-coding-agent';
 import register from './index.ts';
@@ -49,6 +51,7 @@ interface SetupOptions {
   };
   missingProviders?: string[];
   unauthenticatedProviders?: string[];
+  supportsClassification?: boolean;
   hasUI?: boolean;
 }
 
@@ -61,12 +64,15 @@ function setup({
   },
   missingProviders = [],
   unauthenticatedProviders = [],
+  supportsClassification = true,
   hasUI = true,
 }: SetupOptions = {}) {
   type Virtual = Parameters<ExtensionAPI['registerVirtualModel']>[0];
   let definition: Virtual | undefined;
   const model = { provider: 'router', id: 'auto', api: 'pi-virtual' };
+  let command: RegisteredCommand['handler'] | undefined;
   const notify = mock((_message: string, _type: string) => {});
+  const setStatus = mock((_key: string, _text: string | undefined) => {});
   const calls: ({ context: ClassifierContext } & ClassifierOptions)[] = [];
   const lookups: string[][] = [];
   const session = {
@@ -86,13 +92,22 @@ function setup({
   };
   const pi = {
     getSettings: () => ({ autoRouter: config }),
+    on: () => {},
+    registerCommand: (
+      name: string,
+      options: Pick<RegisteredCommand, 'handler'>,
+    ) => {
+      if (name === 'thinking-auto') command = options.handler;
+    },
     registerVirtualModel: (registered: Virtual) => {
       definition = registered;
     },
   };
   const ctx = {
     hasUI,
-    ui: { notify },
+    ui: { notify, setStatus },
+    model,
+    isIdle: () => true,
     modelRegistry: {
       find,
       hasConfiguredAuth: ({ provider }: { provider: string }) =>
@@ -105,6 +120,11 @@ function setup({
           ? { provider, id }
           : undefined;
       },
+      getProvider: () => (supportsClassification ? { classify: () => {} } : {}),
+      getAvailableOfType: async (_type: string, provider: string) =>
+        unauthenticatedProviders.includes(provider)
+          ? []
+          : [{ provider, id: classifier.model }],
       classify: async (
         _model: unknown,
         context: ClassifierContext,
@@ -124,12 +144,16 @@ function setup({
     },
   };
   register(pi as unknown as ExtensionAPI);
-  if (!definition) throw new Error('virtual model not registered');
+  if (!definition || !command) throw new Error('extension not registered');
+  const toggle = command;
   const { route } = definition;
   return {
     calls,
     lookups,
     notify,
+    setStatus,
+    toggle: (args = '') =>
+      toggle(args, ctx as unknown as ExtensionCommandContext),
     session,
     find: (target: { provider: string; model: string }) =>
       find(target.provider, target.model) as ModelRouteRequest['model'],
@@ -147,7 +171,7 @@ function setup({
   };
 }
 
-test('asks two independent questions in one call using the real user prompt and all effort levels', async () => {
+test('asks only about the model, uses the real user prompt, and passes through the manual effort', async () => {
   const signal = new AbortController().signal;
   const { calls, lookups, route, session } = setup();
   session.projection.push({
@@ -162,7 +186,7 @@ test('asks two independent questions in one call using the real user prompt and 
     messages: [{ role: 'user', content: 'Not the real prompt', timestamp: 1 }],
   });
   expect(result.model.provider).toBe(astra.provider);
-  expect(result.thinkingLevel).toBe('high');
+  expect(result.thinkingLevel).toBe('medium');
   expect(result.state).toBeUndefined();
   expect(lookups).toEqual([
     ['classifier', classifier.provider, classifier.model],
@@ -172,28 +196,23 @@ test('asks two independent questions in one call using the real user prompt and 
   expect(calls[0]?.timeoutMs).toBe(10_000);
   expect(calls[0]?.context.state).toEqual({ prompt: 'Review this diff' });
   const questions = calls[0]?.context.questions;
-  expect(Object.keys(questions ?? {})).toEqual(['model', 'thinkingEffort']);
+  expect(Object.keys(questions ?? {})).toEqual(['model']);
   expect(questions?.model?.criteria).toEqual({
-    m0: 'Choose this model unless another candidate is clearly better suited to the prompt.',
     m1: 'Use for difficult tasks.',
+    no_match:
+      'None of the candidate model rules clearly fits the task in the prompt.',
   });
-  expect(Object.keys(questions?.thinkingEffort?.criteria ?? {})).toEqual([
-    'off',
-    'minimal',
-    'low',
-    'medium',
-    'high',
-    'xhigh',
-    'max',
-  ]);
+  expect(questions?.model?.instructions).toContain(
+    'Choose no_match if no candidate rule clearly fits.',
+  );
 });
 
-test('asks again for a new user input and uses the decided effort when default wins', async () => {
+test('uses the default without a warning when no candidate clearly fits a new input', async () => {
   const { route, calls, session, notify } = setup({
     respondToClassifier: ({ state }) => ({
       answers:
         state.prompt === 'Translate this word'
-          ? { model: choice('m0'), thinkingEffort: choice('off') }
+          ? { model: choice('no_match'), thinkingEffort: choice('off') }
           : { model: choice('m1'), thinkingEffort: choice('high') },
     }),
   });
@@ -207,7 +226,7 @@ test('asks again for a new user input and uses the decided effort when default w
     state: { category: 'old-route', target: astra },
   });
   expect(result.model.provider).toBe(sol.provider);
-  expect(result.thinkingLevel).toBe('off');
+  expect(result.thinkingLevel).toBe('medium');
   expect(result.state).toBeUndefined();
   expect(calls.map(({ context }) => context.state.prompt)).toEqual([
     'Review this diff',
@@ -217,19 +236,34 @@ test('asks again for a new user input and uses the decided effort when default w
 });
 
 test('only asks about effort with one model and merges custom criteria per level', async () => {
-  const { route, calls, notify } = setup({
+  const { route, calls, notify, toggle, setStatus } = setup({
     config: {
       classifier,
-      default: rules.default,
+      default: sol,
       thinkingEffort: { high: 'Inspect deep failures.' },
     },
     respondToClassifier: () => ({
       answers: { thinkingEffort: choice('high') },
     }),
   });
+  expect((await route()).thinkingLevel).toBe('medium');
+  expect(calls).toHaveLength(0);
+  await toggle('on');
+  expect(setStatus).toHaveBeenLastCalledWith(
+    expect.any(String),
+    'thinking: auto',
+  );
   const result = await route();
   expect(result.model.provider).toBe(sol.provider);
   expect(result.thinkingLevel).toBe('high');
+  expect(setStatus).toHaveBeenLastCalledWith(
+    expect.any(String),
+    'thinking: auto → high',
+  );
+  await toggle();
+  expect(setStatus).toHaveBeenLastCalledWith(expect.any(String), undefined);
+  expect((await route()).thinkingLevel).toBe('medium');
+  expect(calls).toHaveLength(1);
   const questions = calls[0]?.context.questions;
   expect(Object.keys(questions ?? {})).toEqual(['thinkingEffort']);
   expect(questions?.thinkingEffort?.criteria).toMatchObject({
@@ -239,27 +273,155 @@ test('only asks about effort with one model and merges custom criteria per level
   expect(notify).not.toHaveBeenCalled();
 });
 
-test('honors a configured default rule and clamps a valid decided level with Pi rules', async () => {
-  const { route, calls, notify } = setup({
-    config: {
-      ...rules,
-      default: { ...rules.default, rule: 'Use for ordinary work.' },
+test.each(['model', 'thinkingEffort'] as const)(
+  'keeps the successful decision when %s fails',
+  async (failure) => {
+    const { route, calls, notify, toggle } = setup({
+      respondToClassifier: ({ questions }) => {
+        const question = questions.model ? 'model' : 'thinkingEffort';
+        return {
+          answers: {
+            [question]: choice(
+              question === failure
+                ? 'unknown'
+                : question === 'model'
+                  ? 'm1'
+                  : 'high',
+            ),
+          },
+        };
+      },
+    });
+    await toggle('on');
+    const result = await route();
+    expect(result.model.provider).toBe(
+      failure === 'model' ? sol.provider : astra.provider,
+    );
+    expect(result.thinkingLevel).toBe(
+      failure === 'thinkingEffort' ? 'low' : 'high',
+    );
+    expect(calls.map(({ context }) => Object.keys(context.questions))).toEqual([
+      ['model'],
+      ['thinkingEffort'],
+    ]);
+    if (failure === 'thinkingEffort') {
+      const supported = calls[1]?.context.questions.thinkingEffort?.criteria;
+      expect(supported).toHaveProperty('xhigh');
+      expect(supported).not.toHaveProperty('max');
+      expect(supported).not.toHaveProperty('minimal');
+    }
+    expect(notify).toHaveBeenCalledTimes(1);
+  },
+);
+
+test('invalid effort settings do not block model routing', async () => {
+  const { calls, notify, route, toggle } = setup({
+    config: { ...rules, thinkingEffort: { extreme: 'unknown' } },
+  });
+  const manual = await route();
+  expect(notify).not.toHaveBeenCalled();
+  await toggle('on');
+  expect(await route()).toEqual({ ...manual, thinkingLevel: 'low' });
+  expect(manual.model.provider).toBe(astra.provider);
+  expect(calls).toHaveLength(2);
+  expect(notify).toHaveBeenCalledWith(
+    expect.stringContaining('autoRouter.thinkingEffort.extreme'),
+    'warning',
+  );
+});
+
+test.each([
+  undefined,
+  null,
+  {},
+  { model: classifier.model },
+  { ...classifier, model: '' },
+  { ...classifier, provider: ' ' },
+])('rejects missing or malformed classifier settings (%j)', async (config) => {
+  const { route, calls, lookups, notify, toggle, setStatus } = setup({
+    config: { default: sol, classifier: config },
+  });
+  await expect(route()).rejects.toThrow('autoRouter.classifier');
+  await toggle('on');
+  expect(notify).toHaveBeenCalledWith(
+    expect.stringContaining('autoRouter.classifier'),
+    'warning',
+  );
+  expect(setStatus).not.toHaveBeenCalled();
+  expect(lookups).toHaveLength(0);
+  expect(calls).toHaveLength(0);
+});
+
+test('does not bypass classifier validation for image-only prompts or when reusing a recorded route', async () => {
+  const { route, calls, session, find } = setup({
+    config: { ...rules, classifier: undefined },
+  });
+  session.projection = [
+    {
+      role: 'user',
+      content: [{ type: 'image', mimeType: 'image/png', data: '' }],
+      timestamp: 0,
     },
-    respondToClassifier: () => ({
-      answers: { model: choice('m1'), thinkingEffort: choice('max') },
-    }),
-  });
-  expect((await route()).thinkingLevel).toBe('xhigh');
-  expect(calls[0]?.context.questions.model?.criteria).toMatchObject({
-    m0: 'Use for ordinary work.',
-  });
+  ];
+  session.branch = [
+    {
+      id: 'older',
+      parentId: null,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      type: 'message',
+      message: response(sol, 'medium'),
+    },
+  ];
+  const previous = { model: find(sol), thinkingLevel: 'medium' as const };
+  const failed = { ...previous, message: response(sol, 'medium', 'error') };
+  for (const reason of ['user', 'direct', 'continuation', 'retry'] as const) {
+    await expect(route({ reason, previous, failed })).rejects.toThrow(
+      'autoRouter.classifier',
+    );
+  }
+  expect(calls).toHaveLength(0);
+});
+
+test.each([
+  [
+    { config: { ...rules, classifier: { ...classifier, model: 'unknown' } } },
+    'is not a classifier',
+  ],
+  [{ config: { ...rules, classifier: sol } }, 'is not a classifier'],
+  [{ missingProviders: [classifier.provider] }, 'is not a classifier'],
+  [{ supportsClassification: false }, 'does not support classification'],
+  [
+    { unauthenticatedProviders: [classifier.provider] },
+    'not available with the configured credentials',
+  ],
+] satisfies [SetupOptions, string][])(
+  'rejects a configured but unavailable classifier (%s)',
+  async (options, reason) => {
+    const { route, calls, toggle, notify, setStatus } = setup(options);
+    await expect(route()).rejects.toThrow(reason);
+    await toggle('on');
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining(reason),
+      'warning',
+    );
+    expect(setStatus).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  },
+);
+
+test('clamps manual effort with Pi rules when a candidate clearly fits', async () => {
+  const { route, notify } = setup();
+  const result = await route({ thinkingLevel: 'max' });
+  expect(result.model.provider).toBe(astra.provider);
+  expect(result.thinkingLevel).toBe('xhigh');
   expect(notify).not.toHaveBeenCalled();
 });
 
-test('clamps to off for non-reasoning models without asking again', async () => {
-  const { route, calls, notify } = setup({
+test('uses off for non-reasoning models without requesting auto effort', async () => {
+  const { route, calls, notify, toggle } = setup({
     astraCapabilities: { reasoning: false },
   });
+  await toggle('on');
   expect((await route()).thinkingLevel).toBe('off');
   expect(calls).toHaveLength(1);
   expect(notify).not.toHaveBeenCalled();
@@ -279,15 +441,10 @@ test.each([
   ],
   [{ stopReason: 'error', errorMessage: 'Request timed out' }, 'timeout'],
   [{ stopReason: 'aborted' }, 'aborted'],
-  [{ answers: { model: choice('m1') } }, 'thinkingEffort'],
   [{ answers: { thinkingEffort: choice('high') } }, 'model'],
   [
     { answers: { model: choice('unknown'), thinkingEffort: choice('high') } },
     'model',
-  ],
-  [
-    { answers: { model: choice('m1'), thinkingEffort: choice('unknown') } },
-    'thinkingEffort',
   ],
   [
     {
@@ -299,21 +456,21 @@ test.each([
     'model',
   ],
 ] satisfies [Partial<ClassifierResult>, string][])(
-  'uses the whole default pair after a failed decision (%j)',
+  'uses the default model and keeps manual effort after a failed model decision (%j)',
   async (result, reason) => {
     const { route, calls, notify } = setup({
       respondToClassifier: () => result,
     });
     const actual = await route();
     expect(actual.model.provider).toBe(sol.provider);
-    expect(actual.thinkingLevel).toBe('low');
+    expect(actual.thinkingLevel).toBe('medium');
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
       expect.stringContaining(reason),
       'warning',
     );
     expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining('using default openai/same-id (low)'),
+      expect.stringContaining('using default openai/same-id'),
       'warning',
     );
     expect(notify).not.toHaveBeenCalledWith(
@@ -333,7 +490,7 @@ test('falls back on thrown transport failures and reports warnings on stderr in 
         throw new Error('timeout');
       },
     });
-    expect((await route()).thinkingLevel).toBe('low');
+    expect((await route()).thinkingLevel).toBe('medium');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('timeout'));
     expect(notify).not.toHaveBeenCalled();
@@ -342,34 +499,25 @@ test('falls back on thrown transport failures and reports warnings on stderr in 
   }
 });
 
-test('uses default when the classifier or chosen physical model cannot be used', async () => {
-  for (const [options, reason, count] of [
-    [{ missingProviders: [classifier.provider] }, 'was not found', 0],
-    [{ missingProviders: [astra.provider] }, 'which is missing', 1],
-    [
-      { unauthenticatedProviders: [astra.provider] },
-      'has no configured credentials',
-      1,
-    ],
-  ] as const) {
-    const { route, calls, notify } = setup({
-      ...options,
-      missingProviders:
-        'missingProviders' in options ? [...options.missingProviders] : [],
-      unauthenticatedProviders:
-        'unauthenticatedProviders' in options
-          ? [...options.unauthenticatedProviders]
-          : [],
-    });
+test.each([
+  [{ missingProviders: [astra.provider] }, 'which is missing'],
+  [
+    { unauthenticatedProviders: [astra.provider] },
+    'has no configured credentials',
+  ],
+] satisfies [SetupOptions, string][])(
+  'uses default when the chosen physical model cannot be used (%s)',
+  async (options, reason) => {
+    const { route, calls, notify } = setup(options);
     expect((await route()).model.provider).toBe(sol.provider);
-    expect(calls).toHaveLength(count);
+    expect(calls).toHaveLength(1);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith(
       expect.stringContaining(reason),
       'warning',
     );
-  }
-});
+  },
+);
 
 test('does not send image-only prompts to the classifier or reuse earlier user text', async () => {
   const { route, calls, session, notify } = setup();
@@ -378,7 +526,7 @@ test('does not send image-only prompts to the classifier or reuse earlier user t
     content: [{ type: 'image', mimeType: 'image/png', data: '' }],
     timestamp: 1,
   });
-  expect((await route()).thinkingLevel).toBe('low');
+  expect((await route()).thinkingLevel).toBe('medium');
   expect(calls).toHaveLength(0);
   expect(notify).toHaveBeenCalledWith(
     expect.stringContaining('No user prompt text'),
@@ -419,28 +567,10 @@ test.each(['before', 'returns', 'throws'] as const)(
 );
 
 test.each([
-  [{ ...rules, classifier: undefined }, 'autoRouter.classifier'],
-  [
-    { ...rules, classifier: { model: classifier.model } },
-    'autoRouter.classifier',
-  ],
   [{ ...rules, default: undefined }, 'autoRouter.default'],
-  [{ ...rules, default: { ...sol } }, 'autoRouter.default.thinkingEffort'],
   [
-    { ...rules, default: { ...sol, thinkingEffort: 'auto' } },
-    'autoRouter.default.thinkingEffort',
-  ],
-  [
-    { ...rules, default: { ...sol, thinkingEffort: ' ' } },
-    'autoRouter.default.thinkingEffort',
-  ],
-  [
-    { ...rules, default: { ...sol, thinkingEffort: 'max' } },
-    'does not support max',
-  ],
-  [
-    { ...rules, default: { ...rules.default, rule: '' } },
-    'autoRouter.default.rule',
+    { ...rules, default: { ...rules.default, rule: 'Use for ordinary work.' } },
+    'autoRouter.default.rule is no longer supported; remove it',
   ],
   [{ ...rules, models: null }, 'autoRouter.models'],
   [
@@ -455,12 +585,6 @@ test.each([
     { ...rules, models: [rules.models[0], rules.models[0]] },
     'autoRouter.models[1] must be a unique',
   ],
-  [{ ...rules, thinkingEffort: [] }, 'autoRouter.thinkingEffort'],
-  [
-    { ...rules, thinkingEffort: { extreme: 'unknown' } },
-    'autoRouter.thinkingEffort.extreme',
-  ],
-  [{ ...rules, thinkingEffort: { off: '' } }, 'autoRouter.thinkingEffort.off'],
   [{ ...rules, categories: {} }, 'migrate to autoRouter.models'],
   [{ ...rules, fallback: rules.default }, 'migrate to autoRouter.default'],
   [
@@ -503,7 +627,7 @@ test('falls back on a retry without a failed pair rather than reusing the previo
     previous: { model: find(astra), thinkingLevel: 'xhigh' },
   });
   expect(decision.model.provider).toBe(sol.provider);
-  expect(decision.thinkingLevel).toBe('low');
+  expect(decision.thinkingLevel).toBe('medium');
   expect(notify).toHaveBeenCalledWith(
     expect.stringContaining('No physical route was recorded'),
     'warning',
@@ -554,7 +678,7 @@ test('direct calls use the last successful physical response even when it is hid
   const next = await route();
   const summary = await route({ reason: 'direct', messages: [] });
   expect(next.model.provider).toBe(astra.provider);
-  expect(next.thinkingLevel).toBe('high');
+  expect(next.thinkingLevel).toBe('medium');
   expect(summary.model.provider).toBe(sol.provider);
   expect(summary.thinkingLevel).toBe('medium');
   expect(notify).not.toHaveBeenCalled();
@@ -566,7 +690,7 @@ test('direct calls and continuations with no previous response use default witho
   for (const reason of ['direct', 'continuation'] as const) {
     const result = await route({ reason });
     expect(result.model.provider).toBe(sol.provider);
-    expect(result.thinkingLevel).toBe('low');
+    expect(result.thinkingLevel).toBe('medium');
   }
   expect(notify).not.toHaveBeenCalled();
   expect(calls).toHaveLength(0);
@@ -591,7 +715,7 @@ test('direct calls warn and fall back when recorded effort or model is unavailab
     ];
     const result = await route({ reason: 'direct' });
     expect(result.model.provider).toBe(sol.provider);
-    expect(result.thinkingLevel).toBe('low');
+    expect(result.thinkingLevel).toBe('medium');
     expect(notify).toHaveBeenCalledWith(
       expect.stringContaining('Could not reuse the recorded model and effort'),
       'warning',
