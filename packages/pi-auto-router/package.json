@@ -4,6 +4,10 @@
   "description": "A JSON-configured virtual model router for Pi",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/ichi-h/pi-extensions.git"
+  },
   "files": [
     "index.ts",
     "classifier.ts",
