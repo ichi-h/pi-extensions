@@ -12,7 +12,9 @@ pi install npm:@ichi-h/pi-auto-router
 
 ## Use
 
-Add the `autoRouter` settings below to `~/.pi/agent/settings.json` (or `settings.json` in `$PI_CODING_AGENT_DIR`) or a trusted project's `.pi/settings.json`. Configure provider authentication in Pi, then restart Pi.
+Add the settings below to `~/.pi/agent/pi-auto-router.json` (or `pi-auto-router.json` in `$PI_CODING_AGENT_DIR`) or a trusted project's `.pi/pi-auto-router.json`. Configure provider authentication in Pi, then restart Pi.
+
+To migrate, move the contents of the `autoRouter` object from `settings.json` into the new file in the same directory, then remove the old key. Trusted project settings override user settings recursively; arrays are replaced.
 
 - **Model:** Select `router/auto` in `/model`, or start Pi with `pi --model router/auto`.
 - **Thinking effort:** While Pi is idle, run `/thinking-auto on` to enable automatic effort at the frequency set by `thinkingAutoMode`. This works with `router/auto` or a directly selected chat model. Use `/thinking-auto off` to return to manual effort and clear any fixed level, or omit the argument to toggle. Set `thinkingAuto` to `true` to enable it when opening a session.
@@ -23,32 +25,30 @@ The example shows the default frequencies. To try settings not yet in your insta
 
 ```json
 {
-  "autoRouter": {
-    "classifier": { "provider": "typesafe", "model": "jev-latest" },
-    "modelAutoMode": "once",
-    "thinkingAuto": false,
-    "thinkingAutoMode": "once",
-    "default": {
+  "classifier": { "provider": "typesafe", "model": "jev-latest" },
+  "modelAutoMode": "once",
+  "thinkingAuto": false,
+  "thinkingAutoMode": "once",
+  "default": {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "thinkingEffort": "medium"
+  },
+  "models": [
+    {
       "provider": "openai",
-      "model": "gpt-5.4",
-      "thinkingEffort": "medium"
-    },
-    "models": [
-      {
-        "provider": "openai",
-        "model": "gpt-5.4-mini",
-        "rule": "Use for short summaries or wording changes."
-      }
-    ],
-    "thinkingEffort": {
-      "off": "Simple lookup.",
-      "minimal": "One obvious inference.",
-      "low": "Routine work with a clear solution.",
-      "medium": "Several steps of reasoning.",
-      "high": "Complex reasoning or verification.",
-      "xhigh": "Several hypotheses to test.",
-      "max": "Exceptionally difficult problems."
+      "model": "gpt-5.4-mini",
+      "rule": "Use for short summaries or wording changes."
     }
+  ],
+  "thinkingEffort": {
+    "off": "Simple lookup.",
+    "minimal": "One obvious inference.",
+    "low": "Routine work with a clear solution.",
+    "medium": "Several steps of reasoning.",
+    "high": "Complex reasoning or verification.",
+    "xhigh": "Several hypotheses to test.",
+    "max": "Exceptionally difficult problems."
   }
 }
 ```

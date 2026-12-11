@@ -1,4 +1,6 @@
 /** Independent model routing and automatic thinking effort for Pi. */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   clampThinkingLevel,
   getSupportedThinkingLevels,
@@ -6,6 +8,8 @@ import {
   type ModelTypeMap,
 } from '@earendil-works/pi-ai';
 import {
+  CONFIG_DIR_NAME,
+  getAgentDir,
   type ExtensionAPI,
   type ExtensionContext,
   type ModelRoute,
@@ -79,6 +83,46 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const CONFIG_FILE = 'pi-auto-router.json';
+
+function readConfig(dir: string, ctx: ExtensionContext) {
+  const path = join(dir, CONFIG_FILE);
+  try {
+    const config: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!isObject(config)) throw new Error('expected a JSON object');
+    return config;
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
+      warn(ctx, `${path}: ${error instanceof Error ? error.message : error}`);
+    return {};
+  }
+}
+
+function mergeConfig(
+  user: Record<string, unknown>,
+  project: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = Object.assign(
+    Object.create(null),
+    user,
+  );
+  for (const [key, value] of Object.entries(project)) {
+    const base = user[key];
+    result[key] =
+      isObject(base) && isObject(value) && Object.hasOwn(user, key)
+        ? mergeConfig(base, value)
+        : value;
+  }
+  return result;
+}
+
+function loadConfig(ctx: ExtensionContext) {
+  const user = readConfig(getAgentDir(), ctx);
+  return ctx.isProjectTrusted()
+    ? mergeConfig(user, readConfig(join(ctx.cwd, CONFIG_DIR_NAME), ctx))
+    : user;
+}
+
 function isId(value: unknown): value is string {
   return (
     typeof value === 'string' && value.length > 0 && value.trim() === value
@@ -86,7 +130,7 @@ function isId(value: unknown): value is string {
 }
 
 function invalidSetting(key: string, expected: string): never {
-  throw new Error(`${PREFIX} settings.json: ${key} must be ${expected}`);
+  throw new Error(`${PREFIX} pi-auto-router.json: ${key} must be ${expected}`);
 }
 
 function parseModelRef(value: unknown, key: string): ModelRef {
@@ -108,8 +152,8 @@ function asThinkingLevel(value: unknown): ModelThinkingLevel | undefined {
 }
 
 function loadModelRules(settings: unknown): RouterRules {
-  const rules = isObject(settings) ? settings.autoRouter : undefined;
-  if (!isObject(rules)) invalidSetting('autoRouter', 'an object');
+  const rules = settings;
+  if (!isObject(rules)) invalidSetting('configuration', 'an object');
 
   for (const [oldKey, replacement] of [
     ['categories', 'models with a rule per model'],
@@ -117,26 +161,26 @@ function loadModelRules(settings: unknown): RouterRules {
   ] as const) {
     if (Object.hasOwn(rules, oldKey)) {
       throw new Error(
-        `${PREFIX} settings.json: autoRouter.${oldKey} is no longer supported; migrate to autoRouter.${replacement}`,
+        `${PREFIX} pi-auto-router.json: ${oldKey} is no longer supported; migrate to ${replacement}`,
       );
     }
   }
 
-  const key = 'autoRouter.default';
+  const key = 'default';
   const defaultRef = parseModelRef(rules.default, key);
   if (isObject(rules.default) && Object.hasOwn(rules.default, 'rule')) {
     throw new Error(
-      `${PREFIX} settings.json: ${key}.rule is no longer supported; remove it because default selection is built in`,
+      `${PREFIX} pi-auto-router.json: ${key}.rule is no longer supported; remove it because default selection is built in`,
     );
   }
 
   const entries = rules.models === undefined ? [] : rules.models;
-  if (!Array.isArray(entries)) invalidSetting('autoRouter.models', 'an array');
+  if (!Array.isArray(entries)) invalidSetting('models', 'an array');
   const seen = new Set([
     JSON.stringify([defaultRef.provider, defaultRef.model]),
   ]);
   const models = entries.map((entry: unknown, index): Candidate => {
-    const path = `autoRouter.models[${index}]`;
+    const path = `models[${index}]`;
     const ref = parseModelRef(entry, path);
     const id = JSON.stringify([ref.provider, ref.model]);
     if (seen.has(id)) invalidSetting(path, 'a unique provider/model candidate');
@@ -156,8 +200,8 @@ async function requireClassifier(
   signal?: AbortSignal,
 ): Promise<Classifier> {
   signal?.throwIfAborted();
-  const rules = isObject(settings) ? settings.autoRouter : undefined;
-  const key = 'autoRouter.classifier';
+  const rules = settings;
+  const key = 'classifier';
   const ref = parseModelRef(
     isObject(rules) ? rules.classifier : undefined,
     key,
@@ -198,18 +242,17 @@ async function requireClassifier(
 function loadEffortCriteria(
   settings: unknown,
 ): Record<ModelThinkingLevel, string> {
-  const rules = isObject(settings) ? settings.autoRouter : undefined;
+  const rules = settings;
   if (rules !== undefined && !isObject(rules))
-    invalidSetting('autoRouter', 'an object');
+    invalidSetting('configuration', 'an object');
   const options = rules ?? {};
 
   const overrides =
     options.thinkingEffort === undefined ? {} : options.thinkingEffort;
-  if (!isObject(overrides))
-    invalidSetting('autoRouter.thinkingEffort', 'an object');
+  if (!isObject(overrides)) invalidSetting('thinkingEffort', 'an object');
   const criteria = { ...EFFORT_CRITERIA };
   for (const [name, value] of Object.entries(overrides)) {
-    const path = `autoRouter.thinkingEffort.${name}`;
+    const path = `thinkingEffort.${name}`;
     const level =
       asThinkingLevel(name) ?? invalidSetting(path, 'a known thinking level');
     criteria[level] = parseRule(value, path);
@@ -260,12 +303,10 @@ function requireDefaultRoute(
   const model = findPhysicalModel(ctx, target);
   if (!model)
     throw new Error(
-      `${PREFIX} autoRouter.default: ${name} is not a physical chat model in Pi's catalog`,
+      `${PREFIX} default: ${name} is not a physical chat model in Pi's catalog`,
     );
   if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
-    throw new Error(
-      `${PREFIX} autoRouter.default: ${name} has no configured credentials`,
-    );
+    throw new Error(`${PREFIX} default: ${name} has no configured credentials`);
   }
   return { model, thinkingLevel: clampThinkingLevel(model, thinkingLevel) };
 }
@@ -283,14 +324,14 @@ function readMode<T extends string>(
   modes: readonly T[],
   fallback: T,
 ): T {
-  const rules = isObject(settings) ? settings.autoRouter : undefined;
+  const rules = settings;
   const value = isObject(rules) ? rules[key] : undefined;
   const mode = modes.find((candidate) => candidate === value);
   if (mode !== undefined) return mode;
   if (value !== undefined) {
     warn(
       ctx,
-      `settings.json: autoRouter.${key} must be one of ${modes.join(', ')}; using ${fallback}`,
+      `pi-auto-router.json: ${key} must be one of ${modes.join(', ')}; using ${fallback}`,
     );
   }
   return fallback;
@@ -388,10 +429,7 @@ async function decideEffort(
   const levels = getSupportedThinkingLevels(route.model);
   if (levels.length <= 1) return levels[0] ?? route.thinkingLevel;
 
-  const options =
-    isObject(settings) && isObject(settings.autoRouter)
-      ? settings.autoRouter
-      : undefined;
+  const options = isObject(settings) ? settings : undefined;
   const configured = isObject(options?.default)
     ? options.default.thinkingEffort
     : undefined;
@@ -399,7 +437,7 @@ async function decideEffort(
   if (configured !== undefined && levelOnFailure === undefined)
     warn(
       ctx,
-      `Invalid autoRouter.default.thinkingEffort; expected one of ${THINKING_LEVELS.join(', ')}`,
+      `Invalid default.thinkingEffort; expected one of ${THINKING_LEVELS.join(', ')}`,
     );
   const fallback = clampThinkingLevel(
     route.model,
@@ -485,6 +523,8 @@ function recoverRoute(request: ModelRouteRequest, ctx: ExtensionContext) {
 }
 
 export default function (pi: ExtensionAPI) {
+  let config: Record<string, unknown> | undefined;
+  const getConfig = (ctx: ExtensionContext) => (config ??= loadConfig(ctx));
   let autoEffort = false;
   let effortMode: ThinkingAutoMode = 'once';
   let fixedEffort: ModelThinkingLevel | undefined;
@@ -566,7 +606,7 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       try {
-        await requireClassifier(ctx, pi.getSettings());
+        await requireClassifier(ctx, getConfig(ctx));
       } catch (error) {
         warn(
           ctx,
@@ -585,7 +625,8 @@ export default function (pi: ExtensionAPI) {
     fixedEffort = undefined;
     fixedModel = undefined;
     physicalOverride = undefined;
-    const settings: unknown = pi.getSettings();
+    config = loadConfig(ctx);
+    const settings = config;
     effortMode = readMode(
       ctx,
       settings,
@@ -593,18 +634,15 @@ export default function (pi: ExtensionAPI) {
       ['once', 'always'],
       'once',
     );
-    const initial =
-      isObject(settings) && isObject(settings.autoRouter)
-        ? settings.autoRouter.thinkingAuto
-        : undefined;
+    const initial = isObject(settings) ? settings.thinkingAuto : undefined;
     if (initial === true)
       setAutoEffort(
         ctx,
         true,
-        ` (settings.json). ${AUTO_EFFORT_NOTICE[effortMode]}`,
+        ` (pi-auto-router.json). ${AUTO_EFFORT_NOTICE[effortMode]}`,
       );
     else if (initial !== undefined && initial !== false)
-      warn(ctx, 'settings.json: autoRouter.thinkingAuto must be a boolean');
+      warn(ctx, 'pi-auto-router.json: thinkingAuto must be a boolean');
   });
   const resetAutoResult = () => {
     physicalOverride = undefined;
@@ -642,7 +680,7 @@ export default function (pi: ExtensionAPI) {
     if (!autoEffort || physicalOverride) return;
     const manual = pi.getThinkingLevel();
     const signal = ctx.signal;
-    const settings = pi.getSettings();
+    const settings = getConfig(ctx);
     const previousEffort = fixedEffort;
     let thinkingLevel: ModelThinkingLevel;
     if (previousEffort !== undefined) {
@@ -690,7 +728,7 @@ export default function (pi: ExtensionAPI) {
     thinkingLevels: [...THINKING_LEVELS],
     async route(request: ModelRouteRequest, ctx) {
       request.signal?.throwIfAborted();
-      const settings = pi.getSettings();
+      const settings = getConfig(ctx);
       if (request.reason === 'user') {
         const modelMode = readMode<ModelAutoMode>(
           ctx,
