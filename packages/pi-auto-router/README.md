@@ -1,5 +1,7 @@
 # Pi Auto Router
 
+[![npm](https://img.shields.io/npm/v/@ichi-h/pi-auto-router)](https://www.npmjs.com/package/@ichi-h/pi-auto-router)
+
 **English** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 Automatically choose a chat model or its thinking level based on your input. Use either feature on its own or combine them.

@@ -1,5 +1,7 @@
 # Pi Auto Router
 
+[![npm](https://img.shields.io/npm/v/@ichi-h/pi-auto-router)](https://www.npmjs.com/package/@ichi-h/pi-auto-router)
+
 [English](README.md) · [日本語](README.ja.md) · **简体中文**
 
 根据输入自动选择聊天模型或思考级别（Thinking Effort）。两项功能可单独使用，也可一起使用。
