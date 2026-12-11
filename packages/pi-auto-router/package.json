@@ -1,6 +1,6 @@
 {
   "name": "@ichi-h/pi-auto-router",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A JSON-configured virtual model router for Pi",
   "type": "module",
   "license": "MIT",
