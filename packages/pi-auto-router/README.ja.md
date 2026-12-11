@@ -12,7 +12,9 @@ pi install npm:@ichi-h/pi-auto-router
 
 ## 使い方
 
-下の `autoRouter` 設定を `~/.pi/agent/settings.json`（`PI_CODING_AGENT_DIR` を設定している場合はその中の `settings.json`）、または信頼済みプロジェクトの `.pi/settings.json` に追加します。Pi で各プロバイダーの認証を設定し、Pi を再起動します。
+下の設定を `~/.pi/agent/pi-auto-router.json`（`PI_CODING_AGENT_DIR` を設定している場合はその中の `pi-auto-router.json`）、または信頼済みプロジェクトの `.pi/pi-auto-router.json` に追加します。Pi で各プロバイダーの認証を設定し、Pi を再起動します。
+
+移行するには、`settings.json` の `autoRouter` オブジェクトの中身を同じディレクトリの新しいファイルに移し、旧キーを削除します。信頼済みプロジェクトの設定が優先され、オブジェクトは再帰的に統合され、配列は置き換わります。
 
 - **モデル**：`/model` で `router/auto` を選ぶか、`pi --model router/auto` で起動します。
 - **Thinking Effort**：Pi の待機中に `/thinking-auto on` を実行すると、`thinkingAutoMode` で指定した頻度で思考レベルを自動選択します。`router/auto` でも、直接選んだチャットモデルでも使えます。`/thinking-auto off` で手動選択に戻り、固定した思考レベルも解除されます。引数なしで有効・無効を切り替えられます。セッションを開いたときから有効にするには、`thinkingAuto` を `true` にします。
@@ -23,32 +25,30 @@ pi install npm:@ichi-h/pi-auto-router
 
 ```json
 {
-  "autoRouter": {
-    "classifier": { "provider": "typesafe", "model": "jev-latest" },
-    "modelAutoMode": "once",
-    "thinkingAuto": false,
-    "thinkingAutoMode": "once",
-    "default": {
+  "classifier": { "provider": "typesafe", "model": "jev-latest" },
+  "modelAutoMode": "once",
+  "thinkingAuto": false,
+  "thinkingAutoMode": "once",
+  "default": {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "thinkingEffort": "medium"
+  },
+  "models": [
+    {
       "provider": "openai",
-      "model": "gpt-5.4",
-      "thinkingEffort": "medium"
-    },
-    "models": [
-      {
-        "provider": "openai",
-        "model": "gpt-5.4-mini",
-        "rule": "短い文章の要約や文面の修正に使う。"
-      }
-    ],
-    "thinkingEffort": {
-      "off": "簡単な調べ物。",
-      "minimal": "明らかな推論が1回で済む依頼。",
-      "low": "解決方法が明確な定型作業。",
-      "medium": "複数の推論を要する依頼。",
-      "high": "複雑な推論や検証を要する依頼。",
-      "xhigh": "複数の仮説を検証する必要がある依頼。",
-      "max": "特に難度の高い問題。"
+      "model": "gpt-5.4-mini",
+      "rule": "短い文章の要約や文面の修正に使う。"
     }
+  ],
+  "thinkingEffort": {
+    "off": "簡単な調べ物。",
+    "minimal": "明らかな推論が1回で済む依頼。",
+    "low": "解決方法が明確な定型作業。",
+    "medium": "複数の推論を要する依頼。",
+    "high": "複雑な推論や検証を要する依頼。",
+    "xhigh": "複数の仮説を検証する必要がある依頼。",
+    "max": "特に難度の高い問題。"
   }
 }
 ```

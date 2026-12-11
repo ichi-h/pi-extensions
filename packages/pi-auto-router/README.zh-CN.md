@@ -12,7 +12,9 @@ pi install npm:@ichi-h/pi-auto-router
 
 ## 使用
 
-将下面的 `autoRouter` 配置添加到 `~/.pi/agent/settings.json`（若设置了 `PI_CODING_AGENT_DIR`，则使用该目录下的 `settings.json`）或受信任项目的 `.pi/settings.json`。在 Pi 中配置各提供商的身份验证，然后重启 Pi。
+将下面的配置添加到 `~/.pi/agent/pi-auto-router.json`（若设置了 `PI_CODING_AGENT_DIR`，则使用该目录下的 `pi-auto-router.json`）或受信任项目的 `.pi/pi-auto-router.json`。在 Pi 中配置各提供商的身份验证，然后重启 Pi。
+
+迁移时，将 `settings.json` 中 `autoRouter` 对象的内容移到同一目录的新文件，然后删除旧键。受信任项目的配置优先，对象递归合并，数组整体替换。
 
 - **模型**：在 `/model` 中选择 `router/auto`，或用 `pi --model router/auto` 启动 Pi。
 - **思考级别**：在 Pi 空闲时运行 `/thinking-auto on`，即可以 `thinkingAutoMode` 指定的频率自动选择思考级别。适用于 `router/auto` 或直接选中的聊天模型。运行 `/thinking-auto off` 可恢复手动选择，并清除已固定的级别；不带参数则切换状态。若要在打开会话时启用，请将 `thinkingAuto` 设为 `true`。
@@ -23,32 +25,30 @@ pi install npm:@ichi-h/pi-auto-router
 
 ```json
 {
-  "autoRouter": {
-    "classifier": { "provider": "typesafe", "model": "jev-latest" },
-    "modelAutoMode": "once",
-    "thinkingAuto": false,
-    "thinkingAutoMode": "once",
-    "default": {
+  "classifier": { "provider": "typesafe", "model": "jev-latest" },
+  "modelAutoMode": "once",
+  "thinkingAuto": false,
+  "thinkingAutoMode": "once",
+  "default": {
+    "provider": "openai",
+    "model": "gpt-5.4",
+    "thinkingEffort": "medium"
+  },
+  "models": [
+    {
       "provider": "openai",
-      "model": "gpt-5.4",
-      "thinkingEffort": "medium"
-    },
-    "models": [
-      {
-        "provider": "openai",
-        "model": "gpt-5.4-mini",
-        "rule": "用于总结短文或修改措辞。"
-      }
-    ],
-    "thinkingEffort": {
-      "off": "简单查询。",
-      "minimal": "只需一步明显的推断。",
-      "low": "解决方法明确的常规工作。",
-      "medium": "需要多步推理。",
-      "high": "需要复杂的推理或验证。",
-      "xhigh": "需要验证多个假设。",
-      "max": "难度特别高的问题。"
+      "model": "gpt-5.4-mini",
+      "rule": "用于总结短文或修改措辞。"
     }
+  ],
+  "thinkingEffort": {
+    "off": "简单查询。",
+    "minimal": "只需一步明显的推断。",
+    "low": "解决方法明确的常规工作。",
+    "medium": "需要多步推理。",
+    "high": "需要复杂的推理或验证。",
+    "xhigh": "需要验证多个假设。",
+    "max": "难度特别高的问题。"
   }
 }
 ```

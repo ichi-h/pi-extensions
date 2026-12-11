@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -34,28 +34,31 @@ test.each(['error', 'length'] as const)(
   'Pi compacts on the previous response pair and retries the failed pair without deciding twice (%s)',
   async (failure) => {
     const cwd = await mkdtemp(join(tmpdir(), 'pi-auto-router-'));
+    const originalDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = cwd;
     try {
       const trace: (string | undefined)[][] = [];
       const initialSettings = {
         compaction: { enabled: true, reserveTokens: 512, keepRecentTokens: 1 },
-        autoRouter: {
-          modelAutoMode: 'always',
-          thinkingAuto: true,
-          classifier: { provider: 'test-classifier', model: 'classifier' },
-          default: {
-            provider: 'test-chat',
-            model: 'sol',
-            thinkingEffort: 'low',
-          },
-          models: [
-            {
-              provider: 'test-chat',
-              model: 'astra',
-              rule: 'Choose for the second prompt.',
-            },
-          ],
-        },
       };
+      const config = {
+        modelAutoMode: 'always',
+        thinkingAuto: true,
+        classifier: { provider: 'test-classifier', model: 'classifier' },
+        default: {
+          provider: 'test-chat',
+          model: 'sol',
+          thinkingEffort: 'low',
+        },
+        models: [
+          {
+            provider: 'test-chat',
+            model: 'astra',
+            rule: 'Choose for the second prompt.',
+          },
+        ],
+      };
+      await writeFile(join(cwd, 'pi-auto-router.json'), JSON.stringify(config));
       const settings = SettingsManager.inMemory(initialSettings);
       const modelRuntime = await ModelRuntime.create({
         authPath: join(cwd, 'auth.json'),
@@ -220,7 +223,7 @@ test.each(['error', 'length'] as const)(
         });
         expect(transcriptNotices('pi-auto-router:thinking-auto')).toEqual([
           expect.stringContaining(
-            'thinking-auto is on (settings.json). Thinking effort will be selected once',
+            'thinking-auto is on (pi-auto-router.json). Thinking effort will be selected once',
           ),
         ]);
         // This SDK registers extension models after choosing the initial model.
@@ -301,9 +304,7 @@ test.each(['error', 'length'] as const)(
         await session.setModel(router);
         modelRuntime.unregisterProvider('test-classifier');
         trace.length = 0;
-        await expect(session.compact()).rejects.toThrow(
-          'autoRouter.classifier',
-        );
+        await expect(session.compact()).rejects.toThrow('classifier');
         expect(trace).toEqual([]);
         expect(
           sessionManager
@@ -319,14 +320,16 @@ test.each(['error', 'length'] as const)(
           ['chat', 'sol', 'low'],
         ]);
         expect(notify.mock.calls).toEqual([
-          [expect.stringContaining('autoRouter.classifier'), 'warning'],
-          [expect.stringContaining('autoRouter.classifier'), 'warning'],
+          [expect.stringContaining('classifier'), 'warning'],
+          [expect.stringContaining('classifier'), 'warning'],
         ]);
       } finally {
         session.dispose();
         await modelRuntime.settleCredentialWrites();
       }
     } finally {
+      if (originalDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = originalDir;
       await rm(cwd, { recursive: true, force: true });
     }
   },

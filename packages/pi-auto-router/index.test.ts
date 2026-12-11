@@ -1,4 +1,7 @@
-import { expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   AssistantMessage,
   ClassifierContext,
@@ -44,6 +47,7 @@ type ProjectionMessages = ReturnType<
 
 interface SetupOptions {
   config?: unknown;
+  trusted?: boolean;
   respondToClassifier?: (
     context: ClassifierContext,
   ) => Partial<ClassifierResult>;
@@ -58,8 +62,26 @@ interface SetupOptions {
   mode?: ExtensionContext['mode'];
 }
 
+let root: string;
+let agentDir: string;
+let originalDir: string | undefined;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'router-test-'));
+  agentDir = join(root, 'agent');
+  mkdirSync(agentDir);
+  originalDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+});
+afterEach(() => {
+  if (originalDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = originalDir;
+  rmSync(root, { recursive: true, force: true });
+});
+
 function setup({
   config = rules,
+  trusted = true,
   respondToClassifier,
   astraCapabilities = {
     reasoning: true,
@@ -110,8 +132,13 @@ function setup({
       provider === astra.provider ? astraCapabilities : { reasoning: true };
     return { provider, id, api: 'openai-responses', ...capabilities };
   };
+  const cwd = mkdtempSync(join(root, 'project-'));
+  mkdirSync(join(cwd, '.pi'));
+  writeFileSync(
+    join(cwd, '.pi', 'pi-auto-router.json'),
+    JSON.stringify(config),
+  );
   const pi = {
-    getSettings: () => ({ autoRouter: config }),
     on: (
       ...args:
         | ['session_start', NonNullable<typeof start>]
@@ -143,6 +170,8 @@ function setup({
     },
   };
   const ctx = {
+    cwd,
+    isProjectTrusted: () => trusted,
     hasUI,
     mode,
     ui: { notify, setStatus },
@@ -200,6 +229,7 @@ function setup({
   const deliver = messageEnd;
   const { route } = definition;
   return {
+    cwd,
     calls,
     lookups,
     notify,
@@ -517,11 +547,11 @@ test('warns for invalid modes and uses the defaults', async () => {
     calls.flatMap(({ context }) => Object.keys(context.questions)),
   ).toEqual(['model', 'thinkingEffort']);
   expect(notify.mock.calls).toContainEqual([
-    expect.stringContaining('autoRouter.thinkingAutoMode'),
+    expect.stringContaining('thinkingAutoMode'),
     'warning',
   ]);
   expect(notify.mock.calls).toContainEqual([
-    expect.stringContaining('autoRouter.modelAutoMode'),
+    expect.stringContaining('modelAutoMode'),
     'warning',
   ]);
 });
@@ -534,7 +564,7 @@ test('uses once for both decisions by default and selects again after reload or 
   expect(calls).toHaveLength(0);
   expect(notify).toHaveBeenCalledWith(
     expect.stringContaining(
-      'thinking-auto is on (settings.json). Thinking effort will be selected once and reused for later user requests.',
+      'thinking-auto is on (pi-auto-router.json). Thinking effort will be selected once and reused for later user requests.',
     ),
     'info',
   );
@@ -571,7 +601,7 @@ test.each([undefined, false, 'on'])(
     if (thinkingAuto === 'on') {
       expect(notify).toHaveBeenCalledTimes(1);
       expect(notify).toHaveBeenCalledWith(
-        expect.stringContaining('autoRouter.thinkingAuto must be a boolean'),
+        expect.stringContaining('thinkingAuto must be a boolean'),
         'warning',
       );
     } else expect(notify).not.toHaveBeenCalled();
@@ -687,7 +717,7 @@ test('invalid effort settings do not block model routing', async () => {
   expect(manual.model.provider).toBe(astra.provider);
   expect(calls).toHaveLength(2);
   expect(notify).toHaveBeenCalledWith(
-    expect.stringContaining('autoRouter.thinkingEffort.extreme'),
+    expect.stringContaining('thinkingEffort.extreme'),
     'warning',
   );
 });
@@ -703,10 +733,10 @@ test.each([
   const { route, calls, lookups, notify, toggle, setStatus } = setup({
     config: { default: sol, classifier: config },
   });
-  await expect(route()).rejects.toThrow('autoRouter.classifier');
+  await expect(route()).rejects.toThrow('classifier');
   await toggle('on');
   expect(notify).toHaveBeenCalledWith(
-    expect.stringContaining('autoRouter.classifier'),
+    expect.stringContaining('classifier'),
     'warning',
   );
   expect(setStatus).not.toHaveBeenCalled();
@@ -738,7 +768,7 @@ test('does not bypass classifier validation for image-only prompts or when reusi
   const failed = { ...previous, message: response(sol, 'medium', 'error') };
   for (const reason of ['user', 'direct', 'continuation', 'retry'] as const) {
     await expect(route({ reason, previous, failed })).rejects.toThrow(
-      'autoRouter.classifier',
+      'classifier',
     );
   }
   expect(calls).toHaveLength(0);
@@ -934,26 +964,23 @@ test.each(['before', 'returns', 'throws'] as const)(
 );
 
 test.each([
-  [{ ...rules, default: undefined }, 'autoRouter.default'],
+  [{ ...rules, default: undefined }, 'default'],
   [
     { ...rules, default: { ...rules.default, rule: 'Use for ordinary work.' } },
-    'autoRouter.default.rule is no longer supported; remove it',
+    'default.rule is no longer supported; remove it',
   ],
-  [{ ...rules, models: null }, 'autoRouter.models'],
-  [
-    { ...rules, models: [{ ...astra, rule: ' ' }] },
-    'autoRouter.models[0].rule',
-  ],
+  [{ ...rules, models: null }, 'models'],
+  [{ ...rules, models: [{ ...astra, rule: ' ' }] }, 'models[0].rule'],
   [
     { ...rules, models: [{ ...sol, rule: 'same' }] },
-    'autoRouter.models[0] must be a unique',
+    'models[0] must be a unique',
   ],
   [
     { ...rules, models: [rules.models[0], rules.models[0]] },
-    'autoRouter.models[1] must be a unique',
+    'models[1] must be a unique',
   ],
-  [{ ...rules, categories: {} }, 'migrate to autoRouter.models'],
-  [{ ...rules, fallback: rules.default }, 'migrate to autoRouter.default'],
+  [{ ...rules, categories: {} }, 'migrate to models'],
+  [{ ...rules, fallback: rules.default }, 'migrate to default'],
   [
     {
       ...rules,
@@ -1094,7 +1121,43 @@ test('direct calls warn and fall back when recorded effort or model is unavailab
 test('rejects default without configured credentials before calling the classifier', async () => {
   const { route, calls } = setup({ unauthenticatedProviders: [sol.provider] });
   await expect(route()).rejects.toThrow(
-    'autoRouter.default: openai/same-id has no configured credentials',
+    'default: openai/same-id has no configured credentials',
   );
   expect(calls).toHaveLength(0);
+});
+
+test('merges trusted project objects and replaces arrays', async () => {
+  writeFileSync(join(agentDir, 'pi-auto-router.json'), JSON.stringify(rules));
+  const { route } = setup({
+    config: { default: { provider: astra.provider }, models: [] },
+  });
+  const result = await route();
+  expect(result.model.provider).toBe(astra.provider);
+});
+
+test('ignores untrusted project files and legacy Pi settings', async () => {
+  writeFileSync(
+    join(agentDir, 'settings.json'),
+    JSON.stringify({ autoRouter: rules }),
+  );
+  const { route, start } = setup({ trusted: false });
+  await expect(route()).rejects.toThrow('default');
+  writeFileSync(
+    join(agentDir, 'pi-auto-router.json'),
+    JSON.stringify({ ...rules, models: [] }),
+  );
+  start('reload');
+  expect((await route()).model.provider).toBe(sol.provider);
+});
+
+test('warns about malformed project JSON and uses user settings', async () => {
+  writeFileSync(
+    join(agentDir, 'pi-auto-router.json'),
+    JSON.stringify({ ...rules, models: [] }),
+  );
+  const { cwd, notify, route } = setup();
+  const file = join(cwd, '.pi', 'pi-auto-router.json');
+  writeFileSync(file, '{');
+  expect((await route()).model.provider).toBe(sol.provider);
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining(file), 'warning');
 });
