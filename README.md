@@ -13,7 +13,14 @@ bun install --frozen-lockfile
 bun test
 ```
 
-The optional `nix develop` shell provides the development tools. Install [Pi](https://pi.dev/) separately to load the extensions.
+If you have Nix with flakes enabled, you can use Bun from the development shell without installing Bun globally:
+
+```bash
+nix develop --command bun install --frozen-lockfile
+nix develop --command bun test
+```
+
+With either option, install [Pi](https://pi.dev/) separately to load the extensions.
 
 ## Packages
 

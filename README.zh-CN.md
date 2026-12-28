@@ -13,7 +13,14 @@ bun install --frozen-lockfile
 bun test
 ```
 
-也可以通过 `nix develop` 进入提供开发工具的环境。要加载扩展，请另外安装 [Pi](https://pi.dev/)。
+如果已安装 Nix 并启用了 flakes，可以直接使用开发环境中的 Bun，无需全局安装：
+
+```bash
+nix develop --command bun install --frozen-lockfile
+nix develop --command bun test
+```
+
+无论使用哪种方式，要加载扩展，都需要另行安装 [Pi](https://pi.dev/)。
 
 ## 软件包
 

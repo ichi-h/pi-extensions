@@ -13,7 +13,14 @@ bun install --frozen-lockfile
 bun test
 ```
 
-開発ツールは `nix develop` でも利用できます。拡張機能を読み込むには、別途 [Pi](https://pi.dev/) をインストールしてください。
+flakes を有効にした Nix があれば、Bun をグローバルにインストールせずに、開発シェルの Bun を利用できます。
+
+```bash
+nix develop --command bun install --frozen-lockfile
+nix develop --command bun test
+```
+
+どちらの方法でも、拡張機能を読み込むには別途 [Pi](https://pi.dev/) をインストールしてください。
 
 ## パッケージ
 
